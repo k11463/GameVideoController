@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-TW">
+  <head>
+    <meta charset="UTF-8" />
+    <title>遊戲影片控制器</title>
+
+    <style>
+      body {
+        width: 340px;
+        padding: 15px;
+        font-family: "Microsoft JhengHei", sans-serif;
+        background: #202124;
+        color: white;
+      }
+
+      h2 {
+        margin-top: 0;
+        font-size: 18px;
+      }
+
+      select {
+        width: 100%;
+        padding: 9px;
+        margin: 10px 0;
+        background: #303134;
+        color: white;
+        border: 1px solid #555;
+        border-radius: 5px;
+      }
+
+      button {
+        width: 100%;
+        padding: 10px;
+        margin-top: 8px;
+        border: none;
+        border-radius: 5px;
+        cursor: pointer;
+        background: #4285f4;
+        color: white;
+      }
+
+      button:hover {
+        background: #3367d6;
+      }
+
+      .panel {
+        margin-top: 12px;
+        padding: 12px;
+        background: #303134;
+        border-radius: 6px;
+        overflow-wrap: anywhere;
+      }
+
+      .status {
+        color: #8ab4f8;
+        font-size: 13px;
+      }
+
+      .small {
+        color: #aaa;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+
+  <body>
+    <h2>遊戲影片控制器</h2>
+
+    <div>選擇要控制的 Chrome 分頁：</div>
+
+    <select id="tabSelect">
+      <option value="">載入分頁中...</option>
+    </select>
+
+    <button id="selectButton">指定此分頁</button>
+
+    <div class="panel">
+      <div>目前指定分頁</div>
+      <p id="targetTitle">尚未指定</p>
+      <div id="targetUrl" class="small"></div>
+    </div>
+
+    <button id="detectButton">偵測影片</button>
+    <button id="playButton">播放 / 暫停</button>
+
+    <div class="panel">
+      <div>影片狀態</div>
+      <p id="videoStatus" class="status">尚未偵測</p>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

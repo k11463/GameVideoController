@@ -1161,6 +1161,7 @@ loadSeekSettings();
 
 const connectionPanel = document.getElementById("connectionPanel");
 const connectionText = document.getElementById("connectionText");
+const reconnectButton = document.getElementById("reconnectButton");
 
 // 連線狀態顯示文字
 const CONNECTION_LABELS = {
@@ -1169,14 +1170,37 @@ const CONNECTION_LABELS = {
   disconnected: "Python 未連線",
 };
 
+// 目前連線狀態
+let currentConnectionStatus = "connecting";
+
+// 是否正在處理手動重連
+let reconnectBusy = false;
+
 // 防止舊的查詢結果覆蓋最新狀態
 let connectionStatusVersion = 0;
+
+// ========================================
+// 連線狀態介面
+// ========================================
+
+// 更新重新連線按鈕
+function updateReconnectButton() {
+  reconnectButton.disabled =
+    reconnectBusy || currentConnectionStatus === "connecting";
+
+  reconnectButton.textContent =
+    currentConnectionStatus === "connecting" || reconnectBusy
+      ? "連線中..."
+      : "重新連線";
+}
 
 // 更新連線狀態介面
 function renderConnectionStatus(status, message = "") {
   if (!Object.hasOwn(CONNECTION_LABELS, status)) {
     status = "disconnected";
   }
+
+  currentConnectionStatus = status;
 
   connectionPanel.classList.remove("connected", "connecting", "disconnected");
 
@@ -1186,9 +1210,14 @@ function renderConnectionStatus(status, message = "") {
 
   // 滑鼠移到狀態區塊時顯示詳細資訊
   connectionPanel.title = message || CONNECTION_LABELS[status];
+
+  updateReconnectButton();
 }
 
-// 接收 Background 主動發送的連線狀態
+// ========================================
+// 接收連線狀態通知
+// ========================================
+
 chrome.runtime.onMessage.addListener((message) => {
   if (message.type !== "NATIVE_CONNECTION_CHANGED") {
     return;
@@ -1199,7 +1228,10 @@ chrome.runtime.onMessage.addListener((message) => {
   renderConnectionStatus(message.status, message.message);
 });
 
-// 主動取得目前連線狀態
+// ========================================
+// 取得目前連線狀態
+// ========================================
+
 async function loadConnectionStatus() {
   const version = ++connectionStatusVersion;
 
@@ -1210,7 +1242,6 @@ async function loadConnectionStatus() {
       type: "GET_CONNECTION_STATUS",
     });
 
-    // 已收到更新的狀態，不使用舊的查詢結果
     if (version !== connectionStatusVersion) return;
 
     if (!response?.success) {
@@ -1224,6 +1255,44 @@ async function loadConnectionStatus() {
     renderConnectionStatus("disconnected", error.message);
   }
 }
+
+// ========================================
+// 手動重新連線
+// ========================================
+
+reconnectButton.addEventListener("click", async () => {
+  if (reconnectBusy || currentConnectionStatus === "connecting") {
+    return;
+  }
+
+  reconnectBusy = true;
+
+  const version = ++connectionStatusVersion;
+
+  renderConnectionStatus("connecting", "正在重新建立 Python 連線...");
+
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "RECONNECT_NATIVE",
+    });
+
+    if (version !== connectionStatusVersion) return;
+
+    if (!response?.success) {
+      throw new Error(response?.message || "無法重新建立 Python 連線");
+    }
+
+    renderConnectionStatus(response.status, response.message);
+  } catch (error) {
+    if (version !== connectionStatusVersion) return;
+
+    renderConnectionStatus("disconnected", "重新連線失敗：" + error.message);
+  } finally {
+    reconnectBusy = false;
+
+    updateReconnectButton();
+  }
+});
 
 // ========================================
 // 初始化 Python 連線狀態

@@ -23,3 +23,6 @@ Desktop.ini
 # GUI Installation Manager
 /Installer/build/
 /GameVideoController.exe
+
+# Release packages
+/Release/

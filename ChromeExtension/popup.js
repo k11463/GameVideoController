@@ -1,3 +1,7 @@
+// ========================================
+// 影片控制
+// ========================================
+
 const tabSelect = document.getElementById("tabSelect");
 const selectButton = document.getElementById("selectButton");
 const detectButton = document.getElementById("detectButton");
@@ -5,167 +9,479 @@ const detectButton = document.getElementById("detectButton");
 const targetTitle = document.getElementById("targetTitle");
 const targetUrl = document.getElementById("targetUrl");
 const videoStatus = document.getElementById("videoStatus");
+const videoIndicator = document.getElementById("videoIndicator");
 
+const playButton = document.getElementById("playButton");
+const backwardButton = document.getElementById("backwardButton");
+const forwardButton = document.getElementById("forwardButton");
+const muteButton = document.getElementById("muteButton");
+
+const backwardLabel = document.getElementById("backwardLabel");
+const forwardLabel = document.getElementById("forwardLabel");
+
+const mediaButtons = [playButton, backwardButton, forwardButton, muteButton];
+
+// 目前指定的分頁
+let selectedTargetTabId = null;
+
+// 是否正在執行影片操作
+let videoBusy = false;
+
+// 已儲存的跳轉秒數
+let activeSeekDuration = {
+  backward: 10,
+  forward: 10,
+};
+
+// ========================================
+// 影片狀態介面
+// ========================================
+
+function showVideoStatus(message, type = "") {
+  videoStatus.textContent = message;
+  videoStatus.className = "status" + (type ? " " + type : "");
+}
+
+function updateVideoIndicator(text, type = "") {
+  videoIndicator.textContent = text;
+  videoIndicator.className = "video-indicator" + (type ? " " + type : "");
+}
+
+function updateMediaButtons() {
+  const hasTarget = selectedTargetTabId !== null;
+
+  mediaButtons.forEach((button) => {
+    button.disabled = videoBusy || !hasTarget;
+  });
+
+  detectButton.disabled = videoBusy || !hasTarget;
+
+  selectButton.disabled = videoBusy || tabSelect.options.length === 0;
+
+  tabSelect.disabled = videoBusy;
+}
+
+function setVideoBusy(busy) {
+  videoBusy = busy;
+
+  updateMediaButtons();
+}
+
+// ========================================
+// 同步跳轉秒數
+// ========================================
+
+function updateMediaSeekLabels(settings) {
+  activeSeekDuration = {
+    backward: settings.backward,
+    forward: settings.forward,
+  };
+
+  backwardLabel.textContent = activeSeekDuration.backward + " 秒";
+
+  forwardLabel.textContent = activeSeekDuration.forward + " 秒";
+
+  backwardButton.title = "倒退 " + activeSeekDuration.backward + " 秒";
+
+  forwardButton.title = "快進 " + activeSeekDuration.forward + " 秒";
+}
+
+// ========================================
+// 清除目標分頁介面
+// ========================================
+
+function clearTargetUI() {
+  selectedTargetTabId = null;
+
+  targetTitle.textContent = "尚未指定";
+  targetTitle.title = "";
+
+  targetUrl.textContent = "";
+  targetUrl.title = "";
+
+  muteButton.classList.remove("muted");
+
+  updateVideoIndicator("尚未偵測");
+
+  showVideoStatus("請先指定影片分頁");
+
+  updateMediaButtons();
+}
+
+// ========================================
 // 載入 Chrome 分頁
+// ========================================
+
 async function loadTabs() {
-  const tabs = await chrome.tabs.query({});
-
-  tabSelect.innerHTML = "";
-
-  tabs.forEach((tab) => {
-    // 過濾沒有網址的分頁
-    if (!tab.url) return;
-
-    const option = document.createElement("option");
-
-    option.value = tab.id;
-    option.textContent = tab.title || tab.url;
-
-    tabSelect.appendChild(option);
-  });
-
-  // 載入已儲存的目標
-  const data = await chrome.storage.local.get("targetTabId");
-
-  if (data.targetTabId !== undefined) {
-    const targetExists = tabs.some((tab) => tab.id === data.targetTabId);
-
-    if (targetExists) {
-      tabSelect.value = String(data.targetTabId);
-      await showTarget(data.targetTabId);
-    } else {
-      await chrome.storage.local.remove("targetTabId");
-    }
-  }
-}
-
-// 顯示目前指定分頁
-async function showTarget(tabId) {
-  const tabs = await chrome.tabs.get(tabId);
-
-  targetTitle.textContent = tabs.title || "未知標題";
-  targetUrl.textContent = tabs.url || "";
-}
-
-// 手動指定分頁
-selectButton.addEventListener("click", async () => {
-  const tabId = Number(tabSelect.value);
-
-  if (!tabId) {
-    alert("請先選擇分頁");
-    return;
-  }
-
-  await chrome.storage.local.set({
-    targetTabId: tabId,
-  });
-
-  await showTarget(tabId);
-
-  videoStatus.textContent = "已指定分頁，尚未偵測影片";
-});
-
-// 偵測 HTML5 Video
-detectButton.addEventListener("click", async () => {
-  const data = await chrome.storage.local.get("targetTabId");
-
-  if (data.targetTabId === undefined) {
-    videoStatus.textContent = "請先指定分頁";
-    return;
-  }
-
-  videoStatus.textContent = "正在偵測...";
+  setVideoBusy(true);
 
   try {
-    const results = await chrome.scripting.executeScript({
-      target: {
-        tabId: data.targetTabId,
-        allFrames: true,
-      },
+    const tabs = await chrome.tabs.query({});
 
-      func: () => {
-        const videos = Array.from(document.querySelectorAll("video"));
+    tabSelect.innerHTML = "";
 
-        return {
-          title: document.title,
-          url: location.href,
-          videoCount: videos.length,
-          videos: videos.map((video, index) => ({
-            index: index,
-            paused: video.paused,
-            currentTime: Math.floor(video.currentTime),
-            duration: Number.isFinite(video.duration)
-              ? Math.floor(video.duration)
-              : null,
-            readyState: video.readyState,
-          })),
-        };
-      },
+    tabs.forEach((tab) => {
+      if (!tab.url || tab.id === undefined) return;
+
+      const option = document.createElement("option");
+
+      option.value = tab.id;
+      option.textContent = tab.title || tab.url;
+
+      tabSelect.appendChild(option);
     });
 
-    const frames = results.map((result) => result.result).filter(Boolean);
+    const data = await chrome.storage.local.get("targetTabId");
 
-    const total = frames.reduce((sum, frame) => sum + frame.videoCount, 0);
-
-    if (total > 0) {
-      const playing = frames.reduce(
-        (sum, frame) => sum + frame.videos.filter((v) => !v.paused).length,
-        0,
+    if (data.targetTabId !== undefined) {
+      const targetExists = tabs.some(
+        (tab) => tab.id === data.targetTabId && tab.url,
       );
 
-      videoStatus.textContent =
-        `找到 ${total} 個影片播放器，` + `${playing} 個正在播放。`;
+      if (targetExists) {
+        tabSelect.value = String(data.targetTabId);
+
+        await showTarget(data.targetTabId);
+      } else {
+        await chrome.storage.local.remove("targetTabId");
+
+        clearTargetUI();
+      }
     } else {
-      videoStatus.textContent = "沒有找到 HTML5 Video 播放器。";
+      clearTargetUI();
     }
   } catch (error) {
-    videoStatus.textContent = "偵測失敗：" + error.message;
+    clearTargetUI();
+
+    showVideoStatus("載入分頁失敗：" + error.message, "error");
+  } finally {
+    setVideoBusy(false);
   }
-});
+}
 
-// 播放 / 暫停指定分頁的影片
-document.getElementById("playButton").addEventListener("click", async () => {
-  const data = await chrome.storage.local.get("targetTabId");
+// ========================================
+// 顯示目前指定分頁
+// ========================================
 
-  if (data.targetTabId === undefined) {
-    videoStatus.textContent = "請先指定分頁";
+async function showTarget(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+
+  selectedTargetTabId = tabId;
+
+  targetTitle.textContent = tab.title || "未知標題";
+  targetTitle.title = tab.title || "";
+
+  targetUrl.textContent = tab.url || "";
+  targetUrl.title = tab.url || "";
+
+  muteButton.classList.remove("muted");
+
+  updateVideoIndicator("尚未偵測");
+
+  showVideoStatus("已指定分頁，尚未偵測影片");
+
+  updateMediaButtons();
+}
+
+// ========================================
+// 手動指定分頁
+// ========================================
+
+selectButton.addEventListener("click", async () => {
+  if (videoBusy) return;
+
+  if (!tabSelect.value) {
+    showVideoStatus("請先選擇分頁", "error");
     return;
   }
 
+  const tabId = Number(tabSelect.value);
+
+  setVideoBusy(true);
+
   try {
-    const results = await chrome.scripting.executeScript({
-      target: {
-        tabId: data.targetTabId,
-        allFrames: true,
-      },
+    await chrome.tabs.get(tabId);
 
-      func: () => {
-        const videos = Array.from(document.querySelectorAll("video"));
-
-        if (videos.length === 0) {
-          return "找不到影片";
-        }
-
-        // 優先選擇正在播放的影片
-        const video = videos.find((v) => !v.paused) || videos[0];
-
-        if (video.paused) {
-          video.play();
-          return "已送出播放命令";
-        } else {
-          video.pause();
-          return "已暫停影片";
-        }
-      },
+    await chrome.storage.local.set({
+      targetTabId: tabId,
     });
 
-    const result = results.find((r) => r.result);
-
-    videoStatus.textContent = result ? result.result : "沒有取得控制結果";
+    await showTarget(tabId);
   } catch (error) {
-    videoStatus.textContent = "控制失敗：" + error.message;
+    showVideoStatus("指定分頁失敗：" + error.message, "error");
+  } finally {
+    setVideoBusy(false);
   }
 });
+
+// ========================================
+// 偵測所有影片播放器
+// ========================================
+
+async function scanVideos(tabId) {
+  const results = await chrome.scripting.executeScript({
+    target: {
+      tabId,
+      allFrames: true,
+    },
+
+    func: () => {
+      return Array.from(document.querySelectorAll("video")).map(
+        (video, index) => ({
+          index,
+          paused: video.paused,
+          ended: video.ended,
+          muted: video.muted,
+          currentTime: video.currentTime,
+          duration: Number.isFinite(video.duration) ? video.duration : null,
+          readyState: video.readyState,
+          area: video.clientWidth * video.clientHeight,
+        }),
+      );
+    },
+  });
+
+  return results.flatMap((frame) =>
+    (frame.result || []).map((video) => ({
+      ...video,
+      frameId: frame.frameId,
+    })),
+  );
+}
+
+// ========================================
+// 選擇主要影片
+// ========================================
+
+function selectMainVideo(videos) {
+  if (videos.length === 0) return null;
+
+  return [...videos].sort((a, b) => {
+    const aPlaying = !a.paused && !a.ended;
+    const bPlaying = !b.paused && !b.ended;
+
+    // 優先選擇正在播放的影片
+    if (aPlaying !== bPlaying) {
+      return Number(bPlaying) - Number(aPlaying);
+    }
+
+    // 優先選擇較大的影片
+    return b.area - a.area;
+  })[0];
+}
+
+// ========================================
+// 同步靜音狀態
+// ========================================
+
+function updateMuteUI(muted) {
+  muteButton.classList.toggle("muted", muted);
+
+  muteButton.querySelector("span").textContent = muted ? "已靜音" : "靜音";
+
+  muteButton.title = muted ? "取消靜音" : "靜音";
+}
+
+// ========================================
+// 手動偵測影片
+// ========================================
+
+detectButton.addEventListener("click", async () => {
+  if (videoBusy || selectedTargetTabId === null) {
+    return;
+  }
+
+  setVideoBusy(true);
+
+  updateVideoIndicator("偵測中", "detecting");
+
+  showVideoStatus("正在偵測影片...", "pending");
+
+  try {
+    const videos = await scanVideos(selectedTargetTabId);
+
+    if (videos.length === 0) {
+      updateVideoIndicator("未找到影片", "error");
+
+      showVideoStatus("沒有找到 HTML5 Video 播放器。", "error");
+
+      return;
+    }
+
+    const playing = videos.filter(
+      (video) => !video.paused && !video.ended,
+    ).length;
+
+    const mainVideo = selectMainVideo(videos);
+
+    updateMuteUI(mainVideo.muted);
+
+    updateVideoIndicator("已偵測", "detected");
+
+    showVideoStatus(
+      `找到 ${videos.length} 個影片播放器，` + `${playing} 個正在播放。`,
+      "success",
+    );
+  } catch (error) {
+    updateVideoIndicator("偵測失敗", "error");
+
+    showVideoStatus("偵測失敗：" + error.message, "error");
+  } finally {
+    setVideoBusy(false);
+  }
+});
+
+// ========================================
+// 統一手動影片控制
+// ========================================
+
+async function controlVideoFromPopup(action) {
+  if (videoBusy || selectedTargetTabId === null) {
+    return;
+  }
+
+  setVideoBusy(true);
+
+  showVideoStatus("正在控制影片...", "pending");
+
+  try {
+    const videos = await scanVideos(selectedTargetTabId);
+
+    const mainVideo = selectMainVideo(videos);
+
+    if (!mainVideo) {
+      updateVideoIndicator("未找到影片", "error");
+
+      throw new Error("找不到影片播放器");
+    }
+
+    const results = await chrome.scripting.executeScript({
+      target: {
+        tabId: selectedTargetTabId,
+        frameIds: [mainVideo.frameId],
+      },
+
+      func: async (action, index, seekDuration) => {
+        const videos = document.querySelectorAll("video");
+
+        const video = videos[index];
+
+        if (!video) {
+          return {
+            success: false,
+            message: "影片播放器已不存在",
+          };
+        }
+
+        let message = "";
+
+        try {
+          switch (action) {
+            case "toggle":
+              if (video.paused || video.ended) {
+                await video.play();
+
+                message = "已播放影片";
+              } else {
+                video.pause();
+
+                message = "已暫停影片";
+              }
+
+              break;
+
+            case "backward":
+              video.currentTime = Math.max(
+                0,
+                video.currentTime - seekDuration.backward,
+              );
+
+              message = "已倒退 " + seekDuration.backward + " 秒";
+
+              break;
+
+            case "forward":
+              video.currentTime = Math.min(
+                Number.isFinite(video.duration) ? video.duration : Infinity,
+
+                video.currentTime + seekDuration.forward,
+              );
+
+              message = "已快進 " + seekDuration.forward + " 秒";
+
+              break;
+
+            case "mute":
+              video.muted = !video.muted;
+
+              message = video.muted ? "已靜音" : "已取消靜音";
+
+              break;
+
+            default:
+              throw new Error("未知的影片控制指令");
+          }
+
+          return {
+            success: true,
+            message,
+            paused: video.paused,
+            muted: video.muted,
+          };
+        } catch (error) {
+          return {
+            success: false,
+            message: error.message,
+          };
+        }
+      },
+
+      args: [action, mainVideo.index, activeSeekDuration],
+    });
+
+    const result = results[0]?.result;
+
+    if (!result?.success) {
+      throw new Error(result?.message || "沒有取得影片控制結果");
+    }
+
+    updateMuteUI(result.muted);
+
+    updateVideoIndicator("已偵測", "detected");
+
+    showVideoStatus(result.message, "success");
+  } catch (error) {
+    showVideoStatus("控制失敗：" + error.message, "error");
+  } finally {
+    setVideoBusy(false);
+  }
+}
+
+// ========================================
+// 綁定影片控制按鈕
+// ========================================
+
+playButton.addEventListener("click", () => {
+  controlVideoFromPopup("toggle");
+});
+
+backwardButton.addEventListener("click", () => {
+  controlVideoFromPopup("backward");
+});
+
+forwardButton.addEventListener("click", () => {
+  controlVideoFromPopup("forward");
+});
+
+muteButton.addEventListener("click", () => {
+  controlVideoFromPopup("mute");
+});
+
+// ========================================
+// 初始化影片控制
+// ========================================
+
+updateMediaButtons();
 
 loadTabs();
 
@@ -601,6 +917,8 @@ async function startRecording(input) {
     input.blur();
 
     showHotkeyStatus("無法開始錄製：" + error.message, "error");
+
+    updateHotkeysEnabledUI();
   }
 }
 
@@ -1093,6 +1411,8 @@ async function loadSeekSettings() {
 
     renderSeekDuration(response.settings);
 
+    updateMediaSeekLabels(response.settings);
+
     seekLoaded = true;
 
     showSeekStatus("跳轉秒數設定已載入", "success");
@@ -1148,6 +1468,8 @@ saveSeekButton.addEventListener("click", async () => {
     }
 
     renderSeekDuration(response.settings);
+
+    updateMediaSeekLabels(response.settings);
 
     showSeekStatus("跳轉秒數已儲存並立即生效", "success");
   } catch (error) {
@@ -1418,6 +1740,15 @@ function updateHotkeysEnabledUI() {
   hotkeysEnabledStatus.textContent = message;
 
   hotkeysEnabledStatus.className = "hotkey-enabled-status " + style;
+
+  // 同步影片控制分頁的快捷鍵狀態
+  const controlHotkeysStatus = document.getElementById("controlHotkeysStatus");
+
+  controlHotkeysStatus.textContent = text;
+
+  controlHotkeysStatus.className = "summary-value " + style;
+
+  controlHotkeysStatus.title = message;
 }
 
 // ========================================
@@ -1546,3 +1877,107 @@ hotkeysEnabledSwitch.addEventListener("change", async () => {
 updateHotkeysEnabledUI();
 
 loadHotkeysEnabledState();
+
+// ========================================
+// UI 分頁導覽
+// ========================================
+
+const tabButtons = document.querySelectorAll(".tab-button");
+
+const tabPanels = document.querySelectorAll(".tab-panel");
+
+let currentUITab = "control";
+
+let switchingUITab = false;
+
+// ========================================
+// 切換功能分頁
+// ========================================
+
+async function switchUITab(tabName) {
+  if (switchingUITab) return;
+
+  if (currentUITab === tabName) return;
+
+  const targetPanel = Array.from(tabPanels).find(
+    (panel) => panel.dataset.panel === tabName,
+  );
+
+  if (!targetPanel) return;
+
+  switchingUITab = true;
+
+  try {
+    // 離開快捷鍵分頁時結束錄製
+    if (currentUITab === "hotkeys") {
+      const input = recordingInput;
+
+      const task = stopRecording();
+
+      if (input) {
+        input.blur();
+      }
+
+      try {
+        await task;
+      } catch (error) {
+        showHotkeyStatus("恢復快捷鍵失敗：" + error.message, "error");
+      }
+    }
+
+    currentUITab = tabName;
+
+    // 更新導覽按鈕
+    tabButtons.forEach((button) => {
+      const active = button.dataset.tab === tabName;
+
+      button.classList.toggle("active", active);
+
+      button.setAttribute("aria-pressed", String(active));
+    });
+
+    // 更新分頁內容
+    tabPanels.forEach((panel) => {
+      const active = panel.dataset.panel === tabName;
+
+      panel.classList.toggle("active", active);
+
+      panel.hidden = !active;
+    });
+
+    // 回到影片控制時同步快捷鍵狀態
+    if (tabName === "control") {
+      updateHotkeysEnabledUI();
+    }
+  } finally {
+    switchingUITab = false;
+  }
+}
+
+// ========================================
+// 綁定分頁按鈕
+// ========================================
+
+tabButtons.forEach((button) => {
+  button.addEventListener("click", () => {
+    switchUITab(button.dataset.tab);
+  });
+});
+
+// ========================================
+// 顯示擴充功能版本
+// ========================================
+
+function loadAppVersion() {
+  const appVersion = document.getElementById("appVersion");
+
+  const manifest = chrome.runtime.getManifest();
+
+  appVersion.textContent = "v" + manifest.version;
+}
+
+// ========================================
+// 初始化新版 UI
+// ========================================
+
+loadAppVersion();

@@ -2,662 +2,589 @@
 <html lang="zh-TW">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
     <title>遊戲影片控制器</title>
 
-    <style>
-      body {
-        width: 340px;
-        padding: 15px;
-        font-family: "Microsoft JhengHei", sans-serif;
-        background: #202124;
-        color: white;
-      }
-
-      h2 {
-        margin-top: 0;
-        font-size: 18px;
-      }
-
-      select {
-        width: 100%;
-        padding: 9px;
-        margin: 10px 0;
-        background: #303134;
-        color: white;
-        border: 1px solid #555;
-        border-radius: 5px;
-      }
-
-      button {
-        width: 100%;
-        padding: 10px;
-        margin-top: 8px;
-        border: none;
-        border-radius: 5px;
-        cursor: pointer;
-        background: #4285f4;
-        color: white;
-      }
-
-      button:hover {
-        background: #3367d6;
-      }
-
-      .panel {
-        margin-top: 12px;
-        padding: 12px;
-        background: #303134;
-        border-radius: 6px;
-        overflow-wrap: anywhere;
-      }
-
-      .status {
-        color: #8ab4f8;
-        font-size: 13px;
-      }
-
-      .small {
-        color: #aaa;
-        font-size: 12px;
-      }
-
-      /* 快捷鍵設定區塊 */
-      .hotkey-section {
-        margin-top: 16px;
-        padding-top: 15px;
-        border-top: 1px solid #555;
-      }
-
-      .hotkey-section h3 {
-        margin: 0 0 12px;
-        font-size: 16px;
-      }
-
-      .hotkey-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        margin-bottom: 10px;
-      }
-
-      .hotkey-label {
-        font-size: 13px;
-        flex: 1;
-      }
-
-      .hotkey-input {
-        box-sizing: border-box;
-        width: 165px;
-        padding: 9px;
-        background: #202124;
-        color: #e8eaed;
-        border: 1px solid #555;
-        border-radius: 5px;
-        text-align: center;
-        font-size: 12px;
-        cursor: pointer;
-        outline: none;
-        transition: border-color 0.15s;
-      }
-
-      .hotkey-input:hover {
-        border-color: #8ab4f8;
-      }
-
-      .hotkey-input:focus,
-      .hotkey-input.recording {
-        border-color: #8ab4f8;
-        background: #283548;
-      }
-
-      .hotkey-input.invalid {
-        border-color: #f28b82;
-      }
-
-      .hotkey-actions {
-        display: flex;
-        gap: 8px;
-        margin-top: 8px;
-      }
-
-      .hotkey-actions button {
-        flex: 1;
-      }
-
-      .secondary-button {
-        background: #45464a;
-      }
-
-      .secondary-button:hover {
-        background: #55565a;
-      }
-
-      .hotkey-hint {
-        color: #aaa;
-        font-size: 12px;
-        line-height: 1.6;
-        margin-top: 10px;
-      }
-
-      .hotkey-status {
-        min-height: 18px;
-        margin: 10px 0 0;
-        font-size: 12px;
-        line-height: 1.5;
-        overflow-wrap: anywhere;
-      }
-
-      .hotkey-status.success {
-        color: #81c995;
-      }
-
-      .hotkey-status.error {
-        color: #f28b82;
-      }
-
-      .hotkey-status.info {
-        color: #8ab4f8;
-      }
-
-      button:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
-
-      /* 跳轉秒數設定 */
-      .seek-section {
-        margin-top: 16px;
-        padding-top: 15px;
-        border-top: 1px solid #555;
-      }
-
-      .seek-section h3 {
-        margin: 0 0 12px;
-        font-size: 16px;
-      }
-
-      .seek-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        margin-bottom: 10px;
-      }
-
-      .seek-label {
-        flex: 1;
-        font-size: 13px;
-      }
-
-      .seek-input-group {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-
-      .seek-input {
-        box-sizing: border-box;
-        width: 100px;
-        padding: 9px;
-        background: #202124;
-        color: #e8eaed;
-        border: 1px solid #555;
-        border-radius: 5px;
-        text-align: center;
-        font-size: 13px;
-        outline: none;
-        transition: border-color 0.15s;
-      }
-
-      .seek-input:hover,
-      .seek-input:focus {
-        border-color: #8ab4f8;
-      }
-
-      .seek-input.invalid {
-        border-color: #f28b82;
-      }
-
-      .seek-input:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
-
-      .seek-unit {
-        font-size: 13px;
-        color: #aaa;
-      }
-
-      /* Python 連線狀態 */
-      .connection-panel {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        padding: 10px 12px;
-        margin-bottom: 16px;
-        background: #303134;
-        border-radius: 6px;
-      }
-
-      .connection-dot {
-        width: 9px;
-        height: 9px;
-        flex-shrink: 0;
-        border-radius: 50%;
-        background: currentColor;
-      }
-
-      .connection-text {
-        font-size: 13px;
-        font-weight: 500;
-      }
-
-      /* 已連線 */
-      .connection-panel.connected {
-        color: #81c995;
-      }
-
-      /* 連線中 */
-      .connection-panel.connecting {
-        color: #fdd663;
-      }
-
-      /* 未連線 */
-      .connection-panel.disconnected {
-        color: #f28b82;
-      }
-
-      /* 連線中動畫 */
-      .connection-panel.connecting .connection-dot {
-        animation: connection-pulse 1.2s ease-in-out infinite;
-      }
-
-      @keyframes connection-pulse {
-        0%,
-        100% {
-          opacity: 1;
-        }
-
-        50% {
-          opacity: 0.3;
-        }
-      }
-
-      /* 手動重新連線按鈕 */
-      .reconnect-button {
-        width: auto;
-        flex-shrink: 0;
-        margin: 0 0 0 auto;
-        padding: 6px 10px;
-        background: #45464a;
-        color: #e8eaed;
-        border: 1px solid #5f6368;
-        border-radius: 5px;
-        font-size: 12px;
-        white-space: nowrap;
-        transition: background 0.15s;
-      }
-
-      .reconnect-button:hover:not(:disabled) {
-        background: #55565a;
-        border-color: #8ab4f8;
-      }
-
-      .reconnect-button:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
-
-      /* 快捷鍵設定標題 */
-      .hotkey-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        margin-bottom: 12px;
-      }
-
-      .hotkey-section .hotkey-header h3 {
-        margin: 0;
-      }
-
-      /* 快捷鍵總開關 */
-      .hotkey-switch-group {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-
-      .hotkey-switch {
-        position: relative;
-        display: inline-block;
-        width: 42px;
-        height: 24px;
-        flex-shrink: 0;
-      }
-
-      .hotkey-switch input {
-        position: absolute;
-        opacity: 0;
-        width: 100%;
-        height: 100%;
-        margin: 0;
-        cursor: pointer;
-        z-index: 1;
-      }
-
-      .hotkey-switch-slider {
-        position: absolute;
-        inset: 0;
-        background: #5f6368;
-        border-radius: 24px;
-        transition: background 0.2s;
-      }
-
-      .hotkey-switch-slider::before {
-        content: "";
-        position: absolute;
-        width: 18px;
-        height: 18px;
-        left: 3px;
-        top: 3px;
-        background: #ffffff;
-        border-radius: 50%;
-        transition: transform 0.2s;
-      }
-
-      /* 開關啟用 */
-      .hotkey-switch input:checked + .hotkey-switch-slider {
-        background: #34a853;
-      }
-
-      .hotkey-switch input:checked + .hotkey-switch-slider::before {
-        transform: translateX(18px);
-      }
-
-      /* 鍵盤焦點 */
-      .hotkey-switch input:focus-visible + .hotkey-switch-slider {
-        outline: 2px solid #8ab4f8;
-        outline-offset: 3px;
-      }
-
-      /* 開關暫時禁止操作 */
-      .hotkey-switch input:disabled {
-        cursor: not-allowed;
-      }
-
-      .hotkey-switch input:disabled + .hotkey-switch-slider {
-        opacity: 0.5;
-      }
-
-      /* 開關旁的狀態文字 */
-      .hotkey-enabled-text {
-        font-size: 12px;
-        color: #9aa0a6;
-        white-space: nowrap;
-      }
-
-      .hotkey-enabled-text.enabled {
-        color: #81c995;
-      }
-
-      .hotkey-enabled-text.disabled {
-        color: #9aa0a6;
-      }
-
-      .hotkey-enabled-text.pending {
-        color: #fdd663;
-      }
-
-      .hotkey-enabled-text.error {
-        color: #f28b82;
-      }
-
-      /* 快捷鍵開關詳細狀態 */
-      .hotkey-enabled-status {
-        margin: 0 0 12px;
-        padding: 9px 10px;
-        background: #303134;
-        border-radius: 5px;
-        font-size: 12px;
-        line-height: 1.5;
-        overflow-wrap: anywhere;
-        color: #9aa0a6;
-      }
-
-      .hotkey-enabled-status.enabled {
-        color: #81c995;
-      }
-
-      .hotkey-enabled-status.disabled {
-        color: #9aa0a6;
-      }
-
-      .hotkey-enabled-status.pending {
-        color: #fdd663;
-      }
-
-      .hotkey-enabled-status.error {
-        color: #f28b82;
-      }
-    </style>
+    <link rel="stylesheet" href="popup.css" />
   </head>
 
   <body>
-    <h2>遊戲影片控制器</h2>
+    <div class="app">
+      <!-- ========================================
+           頂部標題
+      ========================================= -->
 
-    <!-- Python 連線狀態 -->
-    <div id="connectionPanel" class="connection-panel connecting">
-      <span class="connection-dot" aria-hidden="true"></span>
-
-      <span
-        id="connectionText"
-        class="connection-text"
-        role="status"
-        aria-live="polite"
-      >
-        正在確認 Python 連線...
-      </span>
-
-      <button
-        id="reconnectButton"
-        class="reconnect-button"
-        type="button"
-        title="手動重新建立 Python 連線"
-        disabled
-      >
-        重新連線
-      </button>
-    </div>
-
-    <div>選擇要控制的 Chrome 分頁：</div>
-
-    <select id="tabSelect">
-      <option value="">載入分頁中...</option>
-    </select>
-
-    <button id="selectButton">指定此分頁</button>
-
-    <div class="panel">
-      <div>目前指定分頁</div>
-      <p id="targetTitle">尚未指定</p>
-      <div id="targetUrl" class="small"></div>
-    </div>
-
-    <button id="detectButton">偵測影片</button>
-    <button id="playButton">播放 / 暫停</button>
-
-    <div class="panel">
-      <div>影片狀態</div>
-      <p id="videoStatus" class="status">尚未偵測</p>
-    </div>
-
-    <!-- 快捷鍵設定 -->
-    <section class="hotkey-section">
-      <div class="hotkey-header">
-        <h3>快捷鍵設定</h3>
-
-        <div class="hotkey-switch-group">
-          <span id="hotkeysEnabledText" class="hotkey-enabled-text pending">
-            讀取中
-          </span>
-
-          <label class="hotkey-switch">
-            <input
-              id="hotkeysEnabledSwitch"
-              type="checkbox"
-              role="switch"
-              aria-label="啟用全域快捷鍵"
-              disabled
-            />
-
-            <span class="hotkey-switch-slider" aria-hidden="true"></span>
-          </label>
+      <header class="app-header">
+        <div class="app-logo">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <rect x="2" y="6" width="20" height="12" rx="5" />
+            <path d="M6 12h6M9 9v6" />
+            <path d="M16 10h.01M19 13h.01" />
+          </svg>
         </div>
-      </div>
 
-      <div
-        id="hotkeysEnabledStatus"
-        class="hotkey-enabled-status pending"
-        role="status"
-        aria-live="polite"
-      >
-        正在讀取快捷鍵啟用狀態...
-      </div>
-
-      <div class="hotkey-row">
-        <label class="hotkey-label" for="hotkeyToggle"> 播放 / 暫停 </label>
-
-        <input
-          id="hotkeyToggle"
-          class="hotkey-input"
-          data-action="toggle"
-          type="text"
-          value="Ctrl + Alt + F8"
-          readonly
-        />
-      </div>
-
-      <div class="hotkey-row">
-        <label class="hotkey-label" for="hotkeyBackward"> 倒退 </label>
-
-        <input
-          id="hotkeyBackward"
-          class="hotkey-input"
-          data-action="backward"
-          type="text"
-          value="Ctrl + Alt + F7"
-          readonly
-        />
-      </div>
-
-      <div class="hotkey-row">
-        <label class="hotkey-label" for="hotkeyForward"> 快進 </label>
-
-        <input
-          id="hotkeyForward"
-          class="hotkey-input"
-          data-action="forward"
-          type="text"
-          value="Ctrl + Alt + F9"
-          readonly
-        />
-      </div>
-
-      <div class="hotkey-row">
-        <label class="hotkey-label" for="hotkeyMute"> 靜音 / 取消靜音 </label>
-
-        <input
-          id="hotkeyMute"
-          class="hotkey-input"
-          data-action="mute"
-          type="text"
-          value="Ctrl + Alt + F10"
-          readonly
-        />
-      </div>
-
-      <div class="hotkey-hint">
-        點擊快捷鍵欄位後，按下想要設定的按鍵組合。
-        <br />
-        按下 Esc 可取消錄製。
-      </div>
-
-      <div class="hotkey-actions">
-        <button id="resetHotkeysButton" class="secondary-button" type="button">
-          恢復預設
-        </button>
-
-        <button id="saveHotkeysButton" type="button">儲存設定</button>
-      </div>
-
-      <p id="hotkeyStatus" class="hotkey-status info" role="status"></p>
-    </section>
-
-    <!-- 跳轉秒數設定 -->
-    <section class="seek-section">
-      <h3>跳轉秒數設定</h3>
-
-      <div class="seek-row">
-        <label class="seek-label" for="seekBackward"> 倒退秒數 </label>
-
-        <div class="seek-input-group">
-          <input
-            id="seekBackward"
-            class="seek-input"
-            type="number"
-            min="1"
-            max="3600"
-            step="1"
-            value="10"
-            disabled
-          />
-
-          <span class="seek-unit">秒</span>
+        <div class="app-heading">
+          <h1>遊戲影片控制器</h1>
+          <span>Game Video Controller</span>
         </div>
-      </div>
 
-      <div class="seek-row">
-        <label class="seek-label" for="seekForward"> 快進秒數 </label>
+        <span id="appVersion" class="app-version"></span>
+      </header>
 
-        <div class="seek-input-group">
-          <input
-            id="seekForward"
-            class="seek-input"
-            type="number"
-            min="1"
-            max="3600"
-            step="1"
-            value="10"
-            disabled
-          />
+      <!-- ========================================
+           Python 連線狀態
+      ========================================= -->
 
-          <span class="seek-unit">秒</span>
-        </div>
-      </div>
+      <div id="connectionPanel" class="connection-panel connecting">
+        <span class="connection-dot" aria-hidden="true"></span>
 
-      <div class="hotkey-hint">
-        可分別設定倒退與快進的秒數。
-        <br />
-        允許範圍：1～3600 秒。
-      </div>
+        <span
+          id="connectionText"
+          class="connection-text"
+          role="status"
+          aria-live="polite"
+        >
+          正在確認 Python 連線...
+        </span>
 
-      <div class="hotkey-actions">
         <button
-          id="resetSeekButton"
-          class="secondary-button"
+          id="reconnectButton"
+          class="reconnect-button"
           type="button"
+          title="手動重新建立 Python 連線"
           disabled
         >
-          恢復預設
+          重新連線
         </button>
-
-        <button id="saveSeekButton" type="button" disabled>儲存設定</button>
       </div>
 
-      <p id="seekStatus" class="hotkey-status info" role="status"></p>
-    </section>
+      <!-- ========================================
+           分頁導覽
+      ========================================= -->
+
+      <nav class="tab-navigation" aria-label="功能分頁">
+        <button
+          id="controlTab"
+          class="tab-button active"
+          data-tab="control"
+          type="button"
+          aria-controls="controlPanel"
+          aria-pressed="true"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="12" cy="12" r="9" />
+            <path d="m10 8 6 4-6 4z" />
+          </svg>
+
+          <span>影片控制</span>
+        </button>
+
+        <button
+          id="hotkeysTab"
+          class="tab-button"
+          data-tab="hotkeys"
+          type="button"
+          aria-controls="hotkeysPanel"
+          aria-pressed="false"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <rect x="2" y="5" width="20" height="14" rx="2" />
+            <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01" />
+            <path d="M6 12h.01M10 12h.01M14 12h.01M18 12h.01" />
+            <path d="M8 16h8" />
+          </svg>
+
+          <span>快捷鍵</span>
+        </button>
+
+        <button
+          id="settingsTab"
+          class="tab-button"
+          data-tab="settings"
+          type="button"
+          aria-controls="settingsPanel"
+          aria-pressed="false"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M4 6h16M4 12h16M4 18h16" />
+            <circle cx="8" cy="6" r="2" fill="currentColor" />
+            <circle cx="16" cy="12" r="2" fill="currentColor" />
+            <circle cx="10" cy="18" r="2" fill="currentColor" />
+          </svg>
+
+          <span>設定</span>
+        </button>
+      </nav>
+
+      <main class="app-content">
+        <!-- ========================================
+             分頁一：影片控制
+        ========================================= -->
+
+        <section
+          id="controlPanel"
+          class="tab-panel active"
+          data-panel="control"
+          aria-labelledby="controlTab"
+        >
+          <!-- 目標分頁選擇 -->
+
+          <div class="section-block">
+            <label class="section-label" for="tabSelect"> 目標分頁 </label>
+
+            <select id="tabSelect">
+              <option value="">載入分頁中...</option>
+            </select>
+
+            <button
+              id="selectButton"
+              class="primary-button full-width"
+              type="button"
+            >
+              指定此分頁
+            </button>
+          </div>
+
+          <!-- 目前指定影片 -->
+
+          <div class="panel video-panel">
+            <div class="panel-heading">
+              <span class="section-label"> 目前指定分頁 </span>
+
+              <span id="videoIndicator" class="video-indicator">
+                尚未偵測
+              </span>
+            </div>
+
+            <p id="targetTitle" class="target-title">尚未指定</p>
+
+            <div id="targetUrl" class="target-url small"></div>
+
+            <div class="panel-divider"></div>
+
+            <!-- 影片控制按鈕 -->
+
+            <div class="media-controls">
+              <!-- 倒退 -->
+
+              <button
+                id="backwardButton"
+                class="media-button"
+                type="button"
+                title="倒退影片"
+                aria-label="倒退影片"
+                disabled
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M3 11a9 9 0 1 1 2.6 7.4" />
+                  <path d="M3 4v7h7" />
+                </svg>
+
+                <span id="backwardLabel">10 秒</span>
+              </button>
+
+              <!-- 播放 / 暫停 -->
+
+              <button
+                id="playButton"
+                class="media-button play-button"
+                type="button"
+                title="播放 / 暫停"
+                aria-label="播放 / 暫停"
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M4 5v14l9-7z" />
+                  <rect x="15" y="5" width="2.5" height="14" rx="1" />
+                  <rect x="19.5" y="5" width="2.5" height="14" rx="1" />
+                </svg>
+              </button>
+
+              <!-- 快進 -->
+
+              <button
+                id="forwardButton"
+                class="media-button"
+                type="button"
+                title="快進影片"
+                aria-label="快進影片"
+                disabled
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M21 11a9 9 0 1 0-2.6 7.4" />
+                  <path d="M21 4v7h-7" />
+                </svg>
+
+                <span id="forwardLabel">10 秒</span>
+              </button>
+
+              <!-- 靜音 -->
+
+              <button
+                id="muteButton"
+                class="media-button"
+                type="button"
+                title="靜音 / 取消靜音"
+                aria-label="靜音 / 取消靜音"
+                disabled
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M3 9v6h4l5 4V5L7 9z" />
+                  <path d="M16 9a4 4 0 0 1 0 6" />
+                  <path d="M19 6a8 8 0 0 1 0 12" />
+                </svg>
+
+                <span>靜音</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 偵測影片 -->
+
+          <button
+            id="detectButton"
+            class="outline-button full-width"
+            type="button"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M4 9V4h5M15 4h5v5" />
+              <path d="M20 15v5h-5M9 20H4v-5" />
+              <path d="M4 12h16" />
+            </svg>
+
+            偵測影片
+          </button>
+
+          <!-- 影片狀態 -->
+
+          <div class="panel status-panel">
+            <span class="section-label">影片狀態</span>
+
+            <p id="videoStatus" class="status" role="status" aria-live="polite">
+              尚未偵測
+            </p>
+          </div>
+
+          <!-- 快捷鍵簡要狀態 -->
+
+          <div class="summary-row">
+            <span>全域快捷鍵</span>
+
+            <span id="controlHotkeysStatus" class="summary-value">
+              讀取中
+            </span>
+          </div>
+        </section>
+
+        <!-- ========================================
+             分頁二：快捷鍵設定
+        ========================================= -->
+
+        <section
+          id="hotkeysPanel"
+          class="tab-panel hotkey-section"
+          data-panel="hotkeys"
+          aria-labelledby="hotkeysTab"
+          hidden
+        >
+          <!-- 快捷鍵總開關 -->
+
+          <div class="hotkey-header">
+            <h3>全域快捷鍵</h3>
+
+            <div class="hotkey-switch-group">
+              <span id="hotkeysEnabledText" class="hotkey-enabled-text pending">
+                讀取中
+              </span>
+
+              <label class="hotkey-switch">
+                <input
+                  id="hotkeysEnabledSwitch"
+                  type="checkbox"
+                  role="switch"
+                  aria-label="啟用全域快捷鍵"
+                  disabled
+                />
+
+                <span class="hotkey-switch-slider" aria-hidden="true"></span>
+              </label>
+            </div>
+          </div>
+
+          <div
+            id="hotkeysEnabledStatus"
+            class="hotkey-enabled-status pending"
+            role="status"
+            aria-live="polite"
+          >
+            正在讀取快捷鍵啟用狀態...
+          </div>
+
+          <!-- 快捷鍵列表 -->
+
+          <div class="panel hotkey-list">
+            <div class="hotkey-row">
+              <label class="hotkey-label" for="hotkeyToggle">
+                播放 / 暫停
+              </label>
+
+              <input
+                id="hotkeyToggle"
+                class="hotkey-input"
+                data-action="toggle"
+                type="text"
+                value="Ctrl + Alt + F8"
+                readonly
+              />
+            </div>
+
+            <div class="hotkey-row">
+              <label class="hotkey-label" for="hotkeyBackward"> 倒退 </label>
+
+              <input
+                id="hotkeyBackward"
+                class="hotkey-input"
+                data-action="backward"
+                type="text"
+                value="Ctrl + Alt + F7"
+                readonly
+              />
+            </div>
+
+            <div class="hotkey-row">
+              <label class="hotkey-label" for="hotkeyForward"> 快進 </label>
+
+              <input
+                id="hotkeyForward"
+                class="hotkey-input"
+                data-action="forward"
+                type="text"
+                value="Ctrl + Alt + F9"
+                readonly
+              />
+            </div>
+
+            <div class="hotkey-row">
+              <label class="hotkey-label" for="hotkeyMute">
+                靜音 / 取消靜音
+              </label>
+
+              <input
+                id="hotkeyMute"
+                class="hotkey-input"
+                data-action="mute"
+                type="text"
+                value="Ctrl + Alt + F10"
+                readonly
+              />
+            </div>
+          </div>
+
+          <div class="hotkey-hint">
+            點擊快捷鍵欄位後，按下想要設定的按鍵組合。
+            <br />
+            按下 Esc 可取消錄製。
+          </div>
+
+          <div class="hotkey-actions">
+            <button
+              id="resetHotkeysButton"
+              class="secondary-button"
+              type="button"
+            >
+              恢復預設
+            </button>
+
+            <button id="saveHotkeysButton" class="primary-button" type="button">
+              儲存設定
+            </button>
+          </div>
+
+          <p id="hotkeyStatus" class="hotkey-status info" role="status"></p>
+        </section>
+
+        <!-- ========================================
+             分頁三：設定
+        ========================================= -->
+
+        <section
+          id="settingsPanel"
+          class="tab-panel seek-section"
+          data-panel="settings"
+          aria-labelledby="settingsTab"
+          hidden
+        >
+          <h3>跳轉秒數設定</h3>
+
+          <div class="panel seek-list">
+            <!-- 倒退秒數 -->
+
+            <div class="seek-row">
+              <label class="seek-label" for="seekBackward"> 倒退秒數 </label>
+
+              <div class="seek-input-group">
+                <input
+                  id="seekBackward"
+                  class="seek-input"
+                  type="number"
+                  min="1"
+                  max="3600"
+                  step="1"
+                  value="10"
+                  disabled
+                />
+
+                <span class="seek-unit">秒</span>
+              </div>
+            </div>
+
+            <!-- 快進秒數 -->
+
+            <div class="seek-row">
+              <label class="seek-label" for="seekForward"> 快進秒數 </label>
+
+              <div class="seek-input-group">
+                <input
+                  id="seekForward"
+                  class="seek-input"
+                  type="number"
+                  min="1"
+                  max="3600"
+                  step="1"
+                  value="10"
+                  disabled
+                />
+
+                <span class="seek-unit">秒</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="hotkey-hint">
+            可分別設定倒退與快進的秒數。
+            <br />
+            允許範圍：1～3600 秒。
+          </div>
+
+          <div class="hotkey-actions">
+            <button
+              id="resetSeekButton"
+              class="secondary-button"
+              type="button"
+              disabled
+            >
+              恢復預設
+            </button>
+
+            <button
+              id="saveSeekButton"
+              class="primary-button"
+              type="button"
+              disabled
+            >
+              儲存設定
+            </button>
+          </div>
+
+          <p id="seekStatus" class="hotkey-status info" role="status"></p>
+
+          <!-- 連線機制資訊 -->
+
+          <div class="section-block connection-settings">
+            <h3>連線機制</h3>
+
+            <div class="panel settings-list">
+              <div class="settings-row">
+                <span>自動重新連線</span>
+                <span class="value-success">已啟用</span>
+              </div>
+
+              <div class="settings-row">
+                <span>心跳檢測間隔</span>
+                <span>30 秒</span>
+              </div>
+
+              <div class="settings-row">
+                <span>啟動連線逾時</span>
+                <span>10 秒</span>
+              </div>
+
+              <div class="settings-row">
+                <span>心跳回應逾時</span>
+                <span>5 秒</span>
+              </div>
+
+              <div class="settings-row">
+                <span>自動重連間隔</span>
+                <span>3～30 秒</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- ========================================
+           底部資訊
+      ========================================= -->
+
+      <footer class="app-footer">GAME VIDEO CONTROLLER</footer>
+    </div>
 
     <script src="popup.js"></script>
   </body>

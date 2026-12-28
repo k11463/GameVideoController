@@ -1,32 +1,347 @@
 const HOST_NAME = "com.gamevideocontroller.host";
 
+// 預設快捷鍵
+const DEFAULT_HOTKEYS = {
+  toggle: { modifiers: 3, key: 0x77 },
+  backward: { modifiers: 3, key: 0x76 },
+  forward: { modifiers: 3, key: 0x78 },
+  mute: { modifiers: 3, key: 0x79 },
+};
+
 let nativePort = null;
+let nativeReady = false;
 let reconnectTimer = null;
+let currentHotkeys = null;
+let updatingHotkeys = false;
+let recordingOwner = null;
+let recordingQueue = Promise.resolve();
+let nativeSuspended = false;
+let restoringHotkeys = Promise.resolve();
+
+function enqueueRecording(task) {
+  const result = recordingQueue.then(task);
+  recordingQueue = result.catch(() => {});
+  return result;
+}
+
+async function setRecordingSuspended(suspended) {
+  await restoringHotkeys;
+
+  const port = nativePort;
+
+  try {
+    const result = await sendNativeRequest(
+      suspended ? "SUSPEND_HOTKEYS" : "RESUME_HOTKEYS",
+    );
+
+    if (nativePort !== port) {
+      throw new Error("Python 連線已變更");
+    }
+
+    nativeSuspended = result.suspended;
+    currentHotkeys = result.hotkeys ?? currentHotkeys;
+
+    if (!result.success || nativeSuspended !== suspended) {
+      throw new Error(result.message || "快捷鍵狀態切換失敗");
+    }
+  } catch (error) {
+    // 狀態不確定時重建 Native Host，避免永久停用
+    if (port && nativePort === port) {
+      port.disconnect();
+      resetNativeConnection(port, "快捷鍵狀態切換失敗");
+    }
+
+    throw error;
+  }
+}
+
+// Popup 專用連線
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "hotkey-recording") return;
+
+  let closed = false;
+
+  port.onMessage.addListener((message) => {
+    if (!["BEGIN_RECORDING", "END_RECORDING"].includes(message.type)) {
+      return;
+    }
+
+    enqueueRecording(async () => {
+      await restoringHotkeys;
+
+      if (closed) return;
+
+      if (message.type === "BEGIN_RECORDING") {
+        if (recordingOwner && recordingOwner !== port) {
+          throw new Error("另一個視窗正在錄製快捷鍵");
+        }
+
+        if (updatingHotkeys) {
+          throw new Error("正在更新快捷鍵，請稍後再試");
+        }
+
+        recordingOwner = port;
+
+        try {
+          await setRecordingSuspended(true);
+        } catch (error) {
+          if (recordingOwner === port) {
+            recordingOwner = null;
+          }
+
+          throw error;
+        }
+      } else if (recordingOwner === port) {
+        try {
+          await setRecordingSuspended(false);
+        } finally {
+          if (recordingOwner === port) {
+            recordingOwner = null;
+          }
+        }
+      }
+    })
+      .then(() => {
+        if (!closed) {
+          port.postMessage({
+            requestId: message.requestId,
+            success: true,
+          });
+        }
+      })
+      .catch((error) => {
+        if (!closed) {
+          try {
+            port.postMessage({
+              requestId: message.requestId,
+              success: false,
+              message: error.message,
+            });
+          } catch (_) {}
+        }
+      });
+  });
+
+  // Popup 關閉時自動恢復快捷鍵
+  port.onDisconnect.addListener(() => {
+    closed = true;
+
+    enqueueRecording(async () => {
+      if (recordingOwner !== port) return;
+
+      try {
+        if (nativeReady) {
+          await setRecordingSuspended(false);
+        }
+      } finally {
+        if (recordingOwner === port) {
+          recordingOwner = null;
+        }
+      }
+    }).catch((error) => {
+      console.error("恢復快捷鍵失敗：", error);
+    });
+  });
+});
+
+// 等待 Python 回覆的請求
+const pendingRequests = new Map();
+
+// 傳送指令並等待 Python 回覆
+function sendNativeRequest(type, data = {}) {
+  return new Promise((resolve, reject) => {
+    if (!nativePort || !nativeReady) {
+      reject(new Error("Python 尚未完成連線"));
+      return;
+    }
+
+    const requestId = crypto.randomUUID();
+
+    const timer = setTimeout(() => {
+      pendingRequests.delete(requestId);
+      reject(new Error("Python 回應逾時"));
+    }, 5000);
+
+    pendingRequests.set(requestId, {
+      resolve,
+      reject,
+      timer,
+    });
+
+    try {
+      nativePort.postMessage({
+        type,
+        requestId,
+        ...data,
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      pendingRequests.delete(requestId);
+      reject(error);
+    }
+  });
+}
+
+// 更新快捷鍵
+async function updateHotkeys(hotkeys, save = true) {
+  if (save && (recordingOwner || nativeSuspended)) {
+    throw new Error("請先結束快捷鍵錄製");
+  }
+
+  if (updatingHotkeys) {
+    throw new Error("正在更新快捷鍵，請稍後再試");
+  }
+
+  updatingHotkeys = true;
+
+  try {
+    const result = await sendNativeRequest("SET_HOTKEYS", {
+      hotkeys,
+    });
+
+    currentHotkeys = result.hotkeys ?? null;
+
+    if (!result.success) {
+      throw new Error(result.message || "快捷鍵註冊失敗");
+    }
+
+    // Python 確認成功後才保存設定
+    if (save) {
+      await chrome.storage.local.set({
+        hotkeys: result.hotkeys,
+      });
+    }
+
+    return result.hotkeys;
+  } finally {
+    updatingHotkeys = false;
+  }
+}
+
+// 載入已保存的快捷鍵
+async function restoreHotkeys(port) {
+  try {
+    const data = await chrome.storage.local.get("hotkeys");
+
+    if (nativePort !== port || !nativeReady) return;
+
+    const hotkeys = data.hotkeys || DEFAULT_HOTKEYS;
+
+    await updateHotkeys(hotkeys, false);
+
+    console.log("快捷鍵設定已載入");
+  } catch (error) {
+    console.error("快捷鍵設定載入失敗：", error);
+  }
+}
+
+// 統一處理主動及意外斷線
+function resetNativeConnection(port, reason) {
+  if (nativePort !== port) return;
+
+  console.log("Python 連線中斷：", reason);
+
+  nativePort = null;
+  nativeReady = false;
+  nativeSuspended = false;
+  currentHotkeys = null;
+
+  const owner = recordingOwner;
+
+  recordingOwner = null;
+
+  if (owner) {
+    try {
+      owner.postMessage({
+        type: "RECORDING_INTERRUPTED",
+        message: "Python 連線已中斷，請重新錄製",
+      });
+    } catch (_) {}
+  }
+
+  // 清除尚未完成的請求
+  for (const request of pendingRequests.values()) {
+    clearTimeout(request.timer);
+
+    request.reject(new Error("Python 連線已中斷"));
+  }
+
+  pendingRequests.clear();
+
+  clearTimeout(reconnectTimer);
+
+  reconnectTimer = setTimeout(connectNativeHost, 3000);
+}
 
 // 建立 Python 連線
 function connectNativeHost() {
   if (nativePort) return;
 
-  try {
-    nativePort = chrome.runtime.connectNative(HOST_NAME);
+  clearTimeout(reconnectTimer);
 
-    nativePort.onMessage.addListener((message) => {
-      if (message.type === "HOTKEY") {
-        handleHotkey(message.action);
+  try {
+    const port = chrome.runtime.connectNative(HOST_NAME);
+
+    nativePort = port;
+    nativeReady = false;
+
+    port.onMessage.addListener((message) => {
+      if (nativePort !== port) return;
+
+      switch (message.type) {
+        case "READY":
+          nativeReady = true;
+          currentHotkeys = message.hotkeys ?? null;
+
+          console.log("Python 已完成連線");
+
+          restoringHotkeys = restoreHotkeys(port);
+
+          break;
+
+        case "HOTKEY":
+          if (!recordingOwner && !nativeSuspended) {
+            handleHotkey(message.action);
+          }
+
+          break;
+
+        case "HOTKEYS_SUSPENDED":
+        case "HOTKEYS_RESUMED":
+        case "HOTKEYS_UPDATED":
+        case "HOTKEYS_STATUS": {
+          const request = pendingRequests.get(message.requestId);
+
+          if (request) {
+            clearTimeout(request.timer);
+
+            pendingRequests.delete(message.requestId);
+
+            request.resolve(message);
+          }
+
+          break;
+        }
+
+        case "ERROR":
+          console.error("Python 錯誤：", message.message);
+
+          break;
       }
     });
 
-    nativePort.onDisconnect.addListener(() => {
-      console.log("Python 連線中斷：", chrome.runtime.lastError?.message);
+    port.onDisconnect.addListener(() => {
+      const errorMessage = chrome.runtime.lastError?.message;
 
-      nativePort = null;
-
-      clearTimeout(reconnectTimer);
-
-      reconnectTimer = setTimeout(connectNativeHost, 3000);
+      resetNativeConnection(port, errorMessage);
     });
   } catch (error) {
+    nativePort = null;
+    nativeReady = false;
+
     console.error("連線失敗：", error);
+
+    reconnectTimer = setTimeout(connectNativeHost, 3000);
   }
 }
 
@@ -89,10 +404,12 @@ async function controlVideo(action) {
             } else {
               video.pause();
             }
+
             break;
 
           case "backward":
             video.currentTime = Math.max(0, video.currentTime - 10);
+
             break;
 
           case "forward":
@@ -100,10 +417,12 @@ async function controlVideo(action) {
               video.duration || Infinity,
               video.currentTime + 10,
             );
+
             break;
 
           case "mute":
             video.muted = !video.muted;
+
             break;
         }
       },
@@ -120,26 +439,92 @@ function handleHotkey(action) {
   controlVideo(action);
 }
 
-// Popup 可以透過這個入口測試連線
+// 接收 Popup 傳來的指令
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === "TEST_NATIVE") {
-    if (!nativePort) {
-      connectNativeHost();
-    }
+  switch (message.type) {
+    // 測試 Python 連線
+    case "TEST_NATIVE":
+      if (!nativePort) {
+        connectNativeHost();
+      }
 
-    sendResponse({
-      connected: nativePort !== null,
-    });
+      sendResponse({
+        connected: nativeReady,
+      });
 
-    return true;
-  }
+      return true;
 
-  if (message.type === "CONTROL_VIDEO") {
-    controlVideo(message.action);
+    // 控制影片
+    case "CONTROL_VIDEO":
+      controlVideo(message.action);
 
-    sendResponse({ success: true });
+      sendResponse({
+        success: true,
+      });
 
-    return true;
+      return true;
+
+    // 取得快捷鍵設定
+    case "GET_HOTKEYS":
+      chrome.storage.local
+        .get("hotkeys")
+        .then((data) => {
+          sendResponse({
+            success: true,
+            connected: nativeReady,
+            hotkeys: data.hotkeys || DEFAULT_HOTKEYS,
+            activeHotkeys: currentHotkeys,
+            defaults: DEFAULT_HOTKEYS,
+          });
+        })
+        .catch((error) => {
+          sendResponse({
+            success: false,
+            message: error.message,
+          });
+        });
+
+      return true;
+
+    // 更新快捷鍵設定
+    case "SET_HOTKEYS":
+      recordingQueue
+        .then(() => restoringHotkeys)
+        .then(() => updateHotkeys(message.hotkeys))
+        .then((hotkeys) => {
+          sendResponse({
+            success: true,
+            hotkeys,
+          });
+        })
+        .catch((error) => {
+          sendResponse({
+            success: false,
+            message: error.message,
+          });
+        });
+
+      return true;
+
+    // 恢復預設快捷鍵
+    case "RESET_HOTKEYS":
+      recordingQueue
+        .then(() => restoringHotkeys)
+        .then(() => updateHotkeys(DEFAULT_HOTKEYS))
+        .then((hotkeys) => {
+          sendResponse({
+            success: true,
+            hotkeys,
+          });
+        })
+        .catch((error) => {
+          sendResponse({
+            success: false,
+            message: error.message,
+          });
+        });
+
+      return true;
   }
 });
 

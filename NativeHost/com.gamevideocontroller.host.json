@@ -1,7 +1,0 @@
-{
-  "name": "com.gamevideocontroller.host",
-  "description": "Game Video Controller Native Host",
-  "path": "E:\\Users\\Desktop\\GameVideoController\\Build\\native_host.exe",
-  "type": "stdio",
-  "allowed_origins": ["chrome-extension://mnalfimoignfcadehhpcghmibeihcokn/"]
-}

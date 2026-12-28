@@ -283,6 +283,31 @@
           opacity: 0.3;
         }
       }
+
+      /* 手動重新連線按鈕 */
+      .reconnect-button {
+        width: auto;
+        flex-shrink: 0;
+        margin: 0 0 0 auto;
+        padding: 6px 10px;
+        background: #45464a;
+        color: #e8eaed;
+        border: 1px solid #5f6368;
+        border-radius: 5px;
+        font-size: 12px;
+        white-space: nowrap;
+        transition: background 0.15s;
+      }
+
+      .reconnect-button:hover:not(:disabled) {
+        background: #55565a;
+        border-color: #8ab4f8;
+      }
+
+      .reconnect-button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
     </style>
   </head>
 
@@ -290,17 +315,27 @@
     <h2>遊戲影片控制器</h2>
 
     <!-- Python 連線狀態 -->
-    <div
-      id="connectionPanel"
-      class="connection-panel connecting"
-      role="status"
-      aria-live="polite"
-    >
-      <span class="connection-dot"></span>
+    <div id="connectionPanel" class="connection-panel connecting">
+      <span class="connection-dot" aria-hidden="true"></span>
 
-      <span id="connectionText" class="connection-text">
+      <span
+        id="connectionText"
+        class="connection-text"
+        role="status"
+        aria-live="polite"
+      >
         正在確認 Python 連線...
       </span>
+
+      <button
+        id="reconnectButton"
+        class="reconnect-button"
+        type="button"
+        title="手動重新建立 Python 連線"
+        disabled
+      >
+        重新連線
+      </button>
     </div>
 
     <div>選擇要控制的 Chrome 分頁：</div>

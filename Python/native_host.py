@@ -305,10 +305,20 @@ def process_message(message, manager):
     if not isinstance(message, dict):
         return
 
+    
     message_type = message.get("type")
     request_id = message.get("requestId")
 
-    if message_type == "SET_HOTKEYS":
+    # 心跳檢測
+    if message_type == "PING":
+
+        send_message({
+            "type": "PONG",
+            "requestId": request_id,
+            "success": True
+        })
+
+    elif message_type == "SET_HOTKEYS":
 
         try:
             settings = message.get("hotkeys")

@@ -47,6 +47,20 @@ async function getSeekDuration() {
 let nativePort = null;
 let nativeReady = false;
 let reconnectTimer = null;
+
+// 自動重連參數（毫秒）
+const RECONNECT_MIN_DELAY = 3000;
+const RECONNECT_MAX_DELAY = 30000;
+const CONNECTION_TIMEOUT = 10000;
+const HEARTBEAT_INTERVAL = 30000;
+
+// 連線計時器
+let connectionTimeoutTimer = null;
+let heartbeatTimer = null;
+
+// 下次重新連線的等待時間
+let reconnectDelay = RECONNECT_MIN_DELAY;
+
 let currentHotkeys = null;
 let updatingHotkeys = false;
 let recordingOwner = null;
@@ -310,19 +324,109 @@ async function restoreHotkeys(port) {
   }
 }
 
+// ========================================
+// 自動重新連線與心跳檢測
+// ========================================
+
+// 清除所有連線計時器
+function clearConnectionTimers() {
+  clearTimeout(reconnectTimer);
+  clearTimeout(connectionTimeoutTimer);
+  clearTimeout(heartbeatTimer);
+
+  reconnectTimer = null;
+  connectionTimeoutTimer = null;
+  heartbeatTimer = null;
+}
+
+// 安排下一次重新連線
+function scheduleReconnect(reason = "Python 連線已中斷") {
+  clearTimeout(reconnectTimer);
+
+  const delay = reconnectDelay;
+
+  setNativeConnectionStatus(
+    "disconnected",
+    `${reason}，${delay / 1000} 秒後重新連線`,
+  );
+
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectNativeHost();
+  }, delay);
+
+  // 逐步增加重連間隔
+  reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_DELAY);
+}
+
+// 主動中斷目前的 Python 連線
+function disconnectNativeHost(port, reason) {
+  if (!port || nativePort !== port) return;
+
+  resetNativeConnection(port, reason);
+
+  try {
+    port.disconnect();
+  } catch (_) {}
+}
+
+// 啟動心跳檢測
+function startHeartbeat(port) {
+  clearTimeout(heartbeatTimer);
+
+  async function checkHeartbeat() {
+    if (nativePort !== port || !nativeReady) return;
+
+    try {
+      const response = await sendNativeRequest("PING");
+
+      if (nativePort !== port) return;
+
+      if (response.type !== "PONG" || !response.success) {
+        throw new Error("Python 心跳回應異常");
+      }
+
+      // 成功後安排下一次檢測
+      heartbeatTimer = setTimeout(checkHeartbeat, HEARTBEAT_INTERVAL);
+    } catch (error) {
+      if (nativePort !== port) return;
+
+      disconnectNativeHost(port, "Python 心跳檢測失敗：" + error.message);
+    }
+  }
+
+  heartbeatTimer = setTimeout(checkHeartbeat, HEARTBEAT_INTERVAL);
+}
+
+// 手動重新連線
+function reconnectNativeHost() {
+  clearConnectionTimers();
+
+  if (nativePort) {
+    disconnectNativeHost(nativePort, "使用者要求重新連線");
+  }
+
+  clearConnectionTimers();
+
+  // 手動重連時重置等待時間
+  reconnectDelay = RECONNECT_MIN_DELAY;
+
+  connectNativeHost();
+}
+
 // 統一處理主動及意外斷線
 function resetNativeConnection(port, reason) {
   if (nativePort !== port) return;
 
   console.log("Python 連線中斷：", reason);
 
+  // 清除所有連線計時器
+  clearConnectionTimers();
+
   nativePort = null;
   nativeReady = false;
   nativeSuspended = false;
   currentHotkeys = null;
-
-  // 更新連線狀態
-  setNativeConnectionStatus("disconnected", reason || "Python 連線已中斷");
 
   const owner = recordingOwner;
 
@@ -346,40 +450,58 @@ function resetNativeConnection(port, reason) {
 
   pendingRequests.clear();
 
-  clearTimeout(reconnectTimer);
-
-  reconnectTimer = setTimeout(connectNativeHost, 3000);
+  // 安排自動重新連線
+  scheduleReconnect(reason || "Python 連線已中斷");
 }
 
 // 建立 Python 連線
 function connectNativeHost() {
   if (nativePort) return;
 
-  clearTimeout(reconnectTimer);
+  clearConnectionTimers();
 
-  // 更新為連線中
+  nativeReady = false;
+
   setNativeConnectionStatus("connecting", "正在建立 Python 連線...");
 
   try {
     const port = chrome.runtime.connectNative(HOST_NAME);
 
     nativePort = port;
-    nativeReady = false;
+
+    // 啟動連線逾時檢測
+    connectionTimeoutTimer = setTimeout(() => {
+      if (nativePort !== port || nativeReady) return;
+
+      disconnectNativeHost(port, "Python 啟動連線逾時");
+    }, CONNECTION_TIMEOUT);
 
     port.onMessage.addListener((message) => {
       if (nativePort !== port) return;
 
       switch (message.type) {
         case "READY":
+          // 防止重複處理 READY
+          if (nativeReady) break;
+
+          clearTimeout(connectionTimeoutTimer);
+          connectionTimeoutTimer = null;
+
           nativeReady = true;
           currentHotkeys = message.hotkeys ?? null;
 
+          // 連線成功，重置重連間隔
+          reconnectDelay = RECONNECT_MIN_DELAY;
+
           console.log("Python 已完成連線");
 
-          // 更新為已連線
           setNativeConnectionStatus("connected", "Python 已完成連線");
 
+          // 恢復自訂快捷鍵
           restoringHotkeys = restoreHotkeys(port);
+
+          // 啟動心跳檢測
+          startHeartbeat(port);
 
           break;
 
@@ -390,6 +512,7 @@ function connectNativeHost() {
 
           break;
 
+        case "PONG":
         case "HOTKEYS_SUSPENDED":
         case "HOTKEYS_RESUMED":
         case "HOTKEYS_UPDATED":
@@ -410,6 +533,11 @@ function connectNativeHost() {
         case "ERROR":
           console.error("Python 錯誤：", message.message);
 
+          // Python 尚未完成啟動就發生錯誤
+          if (!nativeReady) {
+            disconnectNativeHost(port, message.message || "Python 啟動失敗");
+          }
+
           break;
       }
     });
@@ -420,18 +548,17 @@ function connectNativeHost() {
       resetNativeConnection(port, errorMessage);
     });
   } catch (error) {
-    nativePort = null;
-    nativeReady = false;
+    if (nativePort) {
+      disconnectNativeHost(nativePort, error.message || "Python 連線失敗");
+    } else {
+      clearConnectionTimers();
 
-    console.error("連線失敗：", error);
+      nativeReady = false;
 
-    // 更新為未連線
-    setNativeConnectionStatus(
-      "disconnected",
-      error.message || "Python 連線失敗",
-    );
+      console.error("連線失敗：", error);
 
-    reconnectTimer = setTimeout(connectNativeHost, 3000);
+      scheduleReconnect(error.message || "Python 連線失敗");
+    }
   }
 }
 
@@ -538,6 +665,17 @@ function handleHotkey(action) {
 // 接收 Popup 傳來的指令
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   switch (message.type) {
+    // 手動重新連線
+    case "RECONNECT_NATIVE":
+      reconnectNativeHost();
+
+      sendResponse({
+        success: true,
+        ...getNativeConnectionStatus(),
+      });
+
+      return true;
+
     // 取得 Python 連線狀態
     case "GET_CONNECTION_STATUS":
       sendResponse({
@@ -549,7 +687,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     // 測試 Python 連線
     case "TEST_NATIVE":
-      if (!nativePort) {
+      if (!nativePort && reconnectTimer === null) {
         connectNativeHost();
       }
 

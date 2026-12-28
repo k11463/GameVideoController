@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Game Video Controller",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "description": "遊戲內攻略影片快捷鍵控制器",
 
   "permissions": ["tabs", "storage", "scripting", "nativeMessaging"],

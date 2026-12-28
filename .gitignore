@@ -16,3 +16,6 @@ venv/
 # Windows
 Thumbs.db
 Desktop.ini
+
+# Auto-generated Native Host manifest
+/NativeHost/com.gamevideocontroller.host.json

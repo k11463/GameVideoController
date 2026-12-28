@@ -228,11 +228,80 @@
         font-size: 13px;
         color: #aaa;
       }
+
+      /* Python 連線狀態 */
+      .connection-panel {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 12px;
+        margin-bottom: 16px;
+        background: #303134;
+        border-radius: 6px;
+      }
+
+      .connection-dot {
+        width: 9px;
+        height: 9px;
+        flex-shrink: 0;
+        border-radius: 50%;
+        background: currentColor;
+      }
+
+      .connection-text {
+        font-size: 13px;
+        font-weight: 500;
+      }
+
+      /* 已連線 */
+      .connection-panel.connected {
+        color: #81c995;
+      }
+
+      /* 連線中 */
+      .connection-panel.connecting {
+        color: #fdd663;
+      }
+
+      /* 未連線 */
+      .connection-panel.disconnected {
+        color: #f28b82;
+      }
+
+      /* 連線中動畫 */
+      .connection-panel.connecting .connection-dot {
+        animation: connection-pulse 1.2s ease-in-out infinite;
+      }
+
+      @keyframes connection-pulse {
+        0%,
+        100% {
+          opacity: 1;
+        }
+
+        50% {
+          opacity: 0.3;
+        }
+      }
     </style>
   </head>
 
   <body>
     <h2>遊戲影片控制器</h2>
+
+    <!-- Python 連線狀態 -->
+    <div
+      id="connectionPanel"
+      class="connection-panel connecting"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="connection-dot"></span>
+
+      <span id="connectionText" class="connection-text">
+        正在確認 Python 連線...
+      </span>
+    </div>
 
     <div>選擇要控制的 Chrome 分頁：</div>
 

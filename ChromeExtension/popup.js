@@ -1154,3 +1154,79 @@ resetSeekButton.addEventListener("click", () => {
 // ========================================
 
 loadSeekSettings();
+
+// ========================================
+// Python 連線狀態
+// ========================================
+
+const connectionPanel = document.getElementById("connectionPanel");
+const connectionText = document.getElementById("connectionText");
+
+// 連線狀態顯示文字
+const CONNECTION_LABELS = {
+  connected: "Python 已連線",
+  connecting: "Python 連線中...",
+  disconnected: "Python 未連線",
+};
+
+// 防止舊的查詢結果覆蓋最新狀態
+let connectionStatusVersion = 0;
+
+// 更新連線狀態介面
+function renderConnectionStatus(status, message = "") {
+  if (!Object.hasOwn(CONNECTION_LABELS, status)) {
+    status = "disconnected";
+  }
+
+  connectionPanel.classList.remove("connected", "connecting", "disconnected");
+
+  connectionPanel.classList.add(status);
+
+  connectionText.textContent = CONNECTION_LABELS[status];
+
+  // 滑鼠移到狀態區塊時顯示詳細資訊
+  connectionPanel.title = message || CONNECTION_LABELS[status];
+}
+
+// 接收 Background 主動發送的連線狀態
+chrome.runtime.onMessage.addListener((message) => {
+  if (message.type !== "NATIVE_CONNECTION_CHANGED") {
+    return;
+  }
+
+  connectionStatusVersion++;
+
+  renderConnectionStatus(message.status, message.message);
+});
+
+// 主動取得目前連線狀態
+async function loadConnectionStatus() {
+  const version = ++connectionStatusVersion;
+
+  renderConnectionStatus("connecting", "正在確認 Python 連線...");
+
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "GET_CONNECTION_STATUS",
+    });
+
+    // 已收到更新的狀態，不使用舊的查詢結果
+    if (version !== connectionStatusVersion) return;
+
+    if (!response?.success) {
+      throw new Error(response?.message || "無法取得 Python 連線狀態");
+    }
+
+    renderConnectionStatus(response.status, response.message);
+  } catch (error) {
+    if (version !== connectionStatusVersion) return;
+
+    renderConnectionStatus("disconnected", error.message);
+  }
+}
+
+// ========================================
+// 初始化 Python 連線狀態
+// ========================================
+
+loadConnectionStatus();

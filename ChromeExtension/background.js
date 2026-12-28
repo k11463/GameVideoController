@@ -54,6 +54,45 @@ let recordingQueue = Promise.resolve();
 let nativeSuspended = false;
 let restoringHotkeys = Promise.resolve();
 
+// ========================================
+// Python 連線狀態管理
+// ========================================
+
+let nativeConnectionStatus = "disconnected";
+let nativeConnectionMessage = "Python 尚未連線";
+
+// 取得目前連線狀態
+function getNativeConnectionStatus() {
+  return {
+    status: nativeConnectionStatus,
+    message: nativeConnectionMessage,
+    connected: nativeReady,
+  };
+}
+
+// 更新連線狀態並通知 Popup
+function setNativeConnectionStatus(status, message) {
+  // 狀態沒有改變時，不重複發送通知
+  if (
+    nativeConnectionStatus === status &&
+    nativeConnectionMessage === message
+  ) {
+    return;
+  }
+
+  nativeConnectionStatus = status;
+  nativeConnectionMessage = message;
+
+  chrome.runtime
+    .sendMessage({
+      type: "NATIVE_CONNECTION_CHANGED",
+      ...getNativeConnectionStatus(),
+    })
+    .catch(() => {
+      // Popup 未開啟時，不需要處理
+    });
+}
+
 function enqueueRecording(task) {
   const result = recordingQueue.then(task);
   recordingQueue = result.catch(() => {});
@@ -282,6 +321,9 @@ function resetNativeConnection(port, reason) {
   nativeSuspended = false;
   currentHotkeys = null;
 
+  // 更新連線狀態
+  setNativeConnectionStatus("disconnected", reason || "Python 連線已中斷");
+
   const owner = recordingOwner;
 
   recordingOwner = null;
@@ -315,6 +357,9 @@ function connectNativeHost() {
 
   clearTimeout(reconnectTimer);
 
+  // 更新為連線中
+  setNativeConnectionStatus("connecting", "正在建立 Python 連線...");
+
   try {
     const port = chrome.runtime.connectNative(HOST_NAME);
 
@@ -330,6 +375,9 @@ function connectNativeHost() {
           currentHotkeys = message.hotkeys ?? null;
 
           console.log("Python 已完成連線");
+
+          // 更新為已連線
+          setNativeConnectionStatus("connected", "Python 已完成連線");
 
           restoringHotkeys = restoreHotkeys(port);
 
@@ -376,6 +424,12 @@ function connectNativeHost() {
     nativeReady = false;
 
     console.error("連線失敗：", error);
+
+    // 更新為未連線
+    setNativeConnectionStatus(
+      "disconnected",
+      error.message || "Python 連線失敗",
+    );
 
     reconnectTimer = setTimeout(connectNativeHost, 3000);
   }
@@ -484,6 +538,15 @@ function handleHotkey(action) {
 // 接收 Popup 傳來的指令
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   switch (message.type) {
+    // 取得 Python 連線狀態
+    case "GET_CONNECTION_STATUS":
+      sendResponse({
+        success: true,
+        ...getNativeConnectionStatus(),
+      });
+
+      return true;
+
     // 測試 Python 連線
     case "TEST_NATIVE":
       if (!nativePort) {

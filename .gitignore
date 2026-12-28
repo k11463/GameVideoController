@@ -19,3 +19,7 @@ Desktop.ini
 
 # Auto-generated Native Host manifest
 /NativeHost/com.gamevideocontroller.host.json
+
+# GUI Installation Manager
+/Installer/build/
+/GameVideoController.exe

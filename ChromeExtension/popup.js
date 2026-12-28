@@ -956,3 +956,201 @@ resetHotkeysButton.addEventListener("click", async () => {
 // ========================================
 
 loadHotkeySettings();
+
+// ========================================
+// 跳轉秒數設定
+// ========================================
+
+const seekBackwardInput = document.getElementById("seekBackward");
+const seekForwardInput = document.getElementById("seekForward");
+
+const saveSeekButton = document.getElementById("saveSeekButton");
+const resetSeekButton = document.getElementById("resetSeekButton");
+
+const seekStatus = document.getElementById("seekStatus");
+
+let defaultSeekDuration = {
+  backward: 10,
+  forward: 10,
+};
+
+let minSeekDuration = 1;
+let maxSeekDuration = 3600;
+
+let seekBusy = false;
+let seekLoaded = false;
+
+// 顯示狀態訊息
+function showSeekStatus(message, type = "info") {
+  seekStatus.textContent = message;
+  seekStatus.className = "hotkey-status " + type;
+}
+
+// 控制介面啟用狀態
+function setSeekBusy(busy) {
+  seekBusy = busy;
+
+  const disabled = busy || !seekLoaded;
+
+  seekBackwardInput.disabled = disabled;
+  seekForwardInput.disabled = disabled;
+
+  saveSeekButton.disabled = disabled;
+  resetSeekButton.disabled = disabled;
+}
+
+// 顯示跳轉秒數
+function renderSeekDuration(settings) {
+  seekBackwardInput.value = settings.backward;
+  seekForwardInput.value = settings.forward;
+
+  seekBackwardInput.classList.remove("invalid");
+  seekForwardInput.classList.remove("invalid");
+}
+
+// 驗證單一秒數
+function isValidSeekInput(input) {
+  const value = input.valueAsNumber;
+
+  return (
+    Number.isInteger(value) &&
+    value >= minSeekDuration &&
+    value <= maxSeekDuration
+  );
+}
+
+// 驗證所有秒數
+function validateSeekDuration() {
+  const backwardValid = isValidSeekInput(seekBackwardInput);
+  const forwardValid = isValidSeekInput(seekForwardInput);
+
+  seekBackwardInput.classList.toggle("invalid", !backwardValid);
+
+  seekForwardInput.classList.toggle("invalid", !forwardValid);
+
+  if (!backwardValid || !forwardValid) {
+    showSeekStatus(
+      `跳轉秒數必須為 ${minSeekDuration}～${maxSeekDuration} 的整數`,
+      "error",
+    );
+
+    return false;
+  }
+
+  return true;
+}
+
+// ========================================
+// 載入跳轉秒數設定
+// ========================================
+
+async function loadSeekSettings() {
+  setSeekBusy(true);
+
+  showSeekStatus("正在載入跳轉秒數設定...");
+
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "GET_SEEK_DURATION",
+    });
+
+    if (!response?.success) {
+      throw new Error(response?.message || "無法取得跳轉秒數設定");
+    }
+
+    defaultSeekDuration = {
+      ...response.defaults,
+    };
+
+    minSeekDuration = response.min;
+    maxSeekDuration = response.max;
+
+    [seekBackwardInput, seekForwardInput].forEach((input) => {
+      input.min = minSeekDuration;
+      input.max = maxSeekDuration;
+      input.step = 1;
+    });
+
+    renderSeekDuration(response.settings);
+
+    seekLoaded = true;
+
+    showSeekStatus("跳轉秒數設定已載入", "success");
+  } catch (error) {
+    seekLoaded = false;
+
+    showSeekStatus("載入失敗：" + error.message, "error");
+  } finally {
+    setSeekBusy(false);
+  }
+}
+
+// ========================================
+// 即時驗證輸入數值
+// ========================================
+
+[seekBackwardInput, seekForwardInput].forEach((input) => {
+  input.addEventListener("input", () => {
+    if (seekBusy || !seekLoaded) return;
+
+    if (validateSeekDuration()) {
+      showSeekStatus("跳轉秒數已修改，請點擊儲存設定");
+    }
+  });
+});
+
+// ========================================
+// 儲存跳轉秒數設定
+// ========================================
+
+saveSeekButton.addEventListener("click", async () => {
+  if (seekBusy || !seekLoaded) return;
+
+  if (!validateSeekDuration()) return;
+
+  const settings = {
+    backward: seekBackwardInput.valueAsNumber,
+    forward: seekForwardInput.valueAsNumber,
+  };
+
+  setSeekBusy(true);
+
+  showSeekStatus("正在儲存跳轉秒數...");
+
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "SET_SEEK_DURATION",
+      settings,
+    });
+
+    if (!response?.success) {
+      throw new Error(response?.message || "跳轉秒數儲存失敗");
+    }
+
+    renderSeekDuration(response.settings);
+
+    showSeekStatus("跳轉秒數已儲存並立即生效", "success");
+  } catch (error) {
+    showSeekStatus("儲存失敗：" + error.message, "error");
+  } finally {
+    setSeekBusy(false);
+  }
+});
+
+// ========================================
+// 恢復預設跳轉秒數
+// ========================================
+
+resetSeekButton.addEventListener("click", () => {
+  if (seekBusy || !seekLoaded) return;
+
+  renderSeekDuration(defaultSeekDuration);
+
+  showSeekStatus("已恢復預設值，請點擊儲存設定");
+});
+
+// ========================================
+// 初始化跳轉秒數設定
+// ========================================
+
+loadSeekSettings();

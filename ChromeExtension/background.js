@@ -8,6 +8,42 @@ const DEFAULT_HOTKEYS = {
   mute: { modifiers: 3, key: 0x79 },
 };
 
+// 預設跳轉秒數
+const DEFAULT_SEEK_DURATION = {
+  backward: 10,
+  forward: 10,
+};
+
+// 跳轉秒數限制
+const MIN_SEEK_DURATION = 1;
+const MAX_SEEK_DURATION = 3600;
+
+// 驗證跳轉秒數
+function isValidSeekDuration(value) {
+  return (
+    Number.isInteger(value) &&
+    value >= MIN_SEEK_DURATION &&
+    value <= MAX_SEEK_DURATION
+  );
+}
+
+// 讀取已儲存的跳轉秒數
+async function getSeekDuration() {
+  const data = await chrome.storage.local.get("seekDuration");
+
+  const settings = data.seekDuration || {};
+
+  return {
+    backward: isValidSeekDuration(settings.backward)
+      ? settings.backward
+      : DEFAULT_SEEK_DURATION.backward,
+
+    forward: isValidSeekDuration(settings.forward)
+      ? settings.forward
+      : DEFAULT_SEEK_DURATION.forward,
+  };
+}
+
 let nativePort = null;
 let nativeReady = false;
 let reconnectTimer = null;
@@ -347,16 +383,19 @@ function connectNativeHost() {
 
 // 控制指定分頁的影片
 async function controlVideo(action) {
-  const data = await chrome.storage.local.get("targetTabId");
-
-  const tabId = data.targetTabId;
-
-  if (tabId === undefined) {
-    console.log("尚未指定影片分頁");
-    return;
-  }
-
   try {
+    const data = await chrome.storage.local.get("targetTabId");
+
+    const tabId = data.targetTabId;
+
+    if (tabId === undefined) {
+      console.log("尚未指定影片分頁");
+      return;
+    }
+
+    // 讀取目前設定的跳轉秒數
+    const seekDuration = await getSeekDuration();
+
     // 先找出有影片的 frame
     const frames = await chrome.scripting.executeScript({
       target: {
@@ -390,7 +429,7 @@ async function controlVideo(action) {
         frameIds: [targetFrame.frameId],
       },
 
-      func: (action) => {
+      func: (action, seekDuration) => {
         const videos = [...document.querySelectorAll("video")];
 
         const video = videos.find((v) => !v.paused) || videos[0];
@@ -408,14 +447,17 @@ async function controlVideo(action) {
             break;
 
           case "backward":
-            video.currentTime = Math.max(0, video.currentTime - 10);
+            video.currentTime = Math.max(
+              0,
+              video.currentTime - seekDuration.backward,
+            );
 
             break;
 
           case "forward":
             video.currentTime = Math.min(
-              video.duration || Infinity,
-              video.currentTime + 10,
+              Number.isFinite(video.duration) ? video.duration : Infinity,
+              video.currentTime + seekDuration.forward,
             );
 
             break;
@@ -427,7 +469,7 @@ async function controlVideo(action) {
         }
       },
 
-      args: [action],
+      args: [action, seekDuration],
     });
   } catch (error) {
     console.error("影片控制失敗：", error);
@@ -463,6 +505,67 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       });
 
       return true;
+
+    // 取得跳轉秒數設定
+    case "GET_SEEK_DURATION":
+      getSeekDuration()
+        .then((settings) => {
+          sendResponse({
+            success: true,
+            settings,
+            defaults: DEFAULT_SEEK_DURATION,
+            min: MIN_SEEK_DURATION,
+            max: MAX_SEEK_DURATION,
+          });
+        })
+        .catch((error) => {
+          sendResponse({
+            success: false,
+            message: error.message,
+          });
+        });
+
+      return true;
+
+    // 儲存跳轉秒數設定
+    case "SET_SEEK_DURATION": {
+      const settings = message.settings;
+
+      if (
+        !settings ||
+        !isValidSeekDuration(settings.backward) ||
+        !isValidSeekDuration(settings.forward)
+      ) {
+        sendResponse({
+          success: false,
+          message: "跳轉秒數必須為 1～3600 的整數",
+        });
+
+        return true;
+      }
+
+      const seekDuration = {
+        backward: settings.backward,
+        forward: settings.forward,
+      };
+
+      chrome.storage.local
+        .set({ seekDuration })
+        .then(() => {
+          sendResponse({
+            success: true,
+            settings: seekDuration,
+          });
+        })
+        .catch((error) => {
+          sendResponse({
+            success: false,
+            message: error.message,
+          });
+        });
+
+      return true;
+    }
 
     // 取得快捷鍵設定
     case "GET_HOTKEYS":

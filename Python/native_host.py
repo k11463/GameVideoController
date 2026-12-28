@@ -91,11 +91,21 @@ def read_message():
 class HotkeyManager:
     """管理 Windows 全域快捷鍵"""
 
+    
     def __init__(self):
         self.registered = {}
-        self.current_settings = {}
+        self.current_settings = {
+            action: config.copy()
+            for action, config in DEFAULT_HOTKEYS.items()
+        }
         self.next_id = 1
+
+        # 手動啟用狀態
+        self.enabled = False
+
+        # 錄製時暫停狀態
         self.suspended = False
+
 
     def validate(self, settings):
         """驗證快捷鍵設定"""
@@ -192,7 +202,65 @@ class HotkeyManager:
             for action, config in settings.items()
         }
 
+    
     def update(self, settings):
+        """更新快捷鍵，失敗時嘗試恢復原本設定"""
+
+        self.validate(settings)
+
+        if self.suspended:
+            raise RuntimeError("請先結束快捷鍵錄製再儲存設定")
+
+        # 停用時只更新設定，不註冊快捷鍵
+        if not self.enabled:
+            self.unregister_all()
+
+            self.current_settings = {
+                action: config.copy()
+                for action, config in settings.items()
+            }
+            return
+
+        if (
+            settings == self.current_settings
+            and len(self.registered) == len(settings)
+        ):
+            return
+
+        previous_settings = {
+            action: config.copy()
+            for action, config in self.current_settings.items()
+        }
+
+        try:
+            self.unregister_all()
+            self.register_all(settings)
+
+        except Exception as error:
+
+            try:
+                self.unregister_all()
+                self.register_all(previous_settings)
+
+            except Exception as restore_error:
+
+                self.enabled = False
+                self.current_settings = previous_settings
+
+                try:
+                    self.unregister_all()
+                except Exception:
+                    pass
+
+                raise RuntimeError(
+                    f"{error}；原快捷鍵恢復失敗："
+                    f"{restore_error}"
+                ) from restore_error
+
+            raise RuntimeError(
+                f"{error}；已恢復原本快捷鍵"
+            ) from error
+
         """更新快捷鍵，失敗時嘗試恢復原本設定"""
 
         self.validate(settings)
@@ -237,32 +305,87 @@ class HotkeyManager:
                 f"{error}；已恢復原本快捷鍵"
             ) from error
 
+
+    def set_enabled(self, enabled):
+        """手動啟用或停用全域快捷鍵"""
+
+        if type(enabled) is not bool:
+            raise ValueError("快捷鍵啟用狀態格式錯誤")
+
+        # 停用快捷鍵
+        if not enabled:
+            self.enabled = False
+            self.unregister_all()
+            return
+
+        # 錄製期間只更新啟用狀態
+        if self.suspended:
+            self.enabled = True
+            self.unregister_all()
+            return
+
+        # 已正常啟用，不重複註冊
+        if (
+            self.enabled
+            and len(self.registered) == len(self.current_settings)
+        ):
+            return
+
+        self.enabled = False
+
+        try:
+            self.unregister_all()
+            self.register_all(self.current_settings)
+
+        except Exception:
+            self.unregister_all()
+            raise
+
+        self.enabled = True
+
+
+    
     def suspend(self):
-        """暫停全域快捷鍵，保留設定"""
+        """錄製期間暫停全域快捷鍵"""
+
         self.suspended = True
         self.unregister_all()
 
     def resume(self):
-        """恢復全域快捷鍵，失敗時保持暫停以便重試"""
-        if not self.suspended and len(self.registered) == len(self.current_settings):
+        """結束錄製，依照啟用狀態恢復快捷鍵"""
+
+        # 手動停用時，不重新註冊
+        if not self.enabled:
+            self.unregister_all()
+            self.suspended = False
+            return
+
+        if (
+            not self.suspended
+            and len(self.registered) == len(self.current_settings)
+        ):
             return
 
         self.suspended = True
+
         try:
             self.unregister_all()
             self.register_all(self.current_settings)
+
         except Exception:
             self.unregister_all()
             raise
+
         self.suspended = False
 
     def get_action(self, hotkey_id):
         """取得快捷鍵對應功能"""
 
-        if self.suspended:
+        if not self.enabled or self.suspended:
             return None
 
         return self.registered.get(hotkey_id)
+
 
 
 def input_worker(thread_id):
@@ -299,7 +422,72 @@ def input_worker(thread_id):
     )
 
 
+
 def process_message(message, manager):
+    """在主執行緒處理 Chrome 傳來的指令"""
+
+    if not isinstance(message, dict):
+        return
+
+    message_type = message.get("type")
+    request_id = message.get("requestId")
+
+    # 心跳檢測
+    if message_type == "PING":
+
+        send_message({
+            "type": "PONG",
+            "requestId": request_id,
+            "success": True
+        })
+
+        return
+
+    # 指令對應的回覆類型
+    response_types = {
+        "SET_HOTKEYS": "HOTKEYS_UPDATED",
+        "SET_HOTKEYS_ENABLED": "HOTKEYS_ENABLED_UPDATED",
+        "SUSPEND_HOTKEYS": "HOTKEYS_SUSPENDED",
+        "RESUME_HOTKEYS": "HOTKEYS_RESUMED",
+        "GET_HOTKEYS": "HOTKEYS_STATUS"
+    }
+
+    if message_type not in response_types:
+        return
+
+    response = {
+        "type": response_types[message_type],
+        "requestId": request_id
+    }
+
+    try:
+
+        if message_type == "SET_HOTKEYS":
+            manager.update(message.get("hotkeys"))
+
+        elif message_type == "SET_HOTKEYS_ENABLED":
+            manager.set_enabled(message.get("enabled"))
+
+        elif message_type == "SUSPEND_HOTKEYS":
+            manager.suspend()
+
+        elif message_type == "RESUME_HOTKEYS":
+            manager.resume()
+
+        response["success"] = True
+
+    except Exception as error:
+
+        response["success"] = False
+        response["message"] = str(error)
+
+    # 統一回傳目前快捷鍵狀態
+    response["enabled"] = manager.enabled
+    response["suspended"] = manager.suspended
+    response["hotkeys"] = manager.current_settings
+
+    send_message(response)
+
     """在主執行緒處理 Chrome 傳來的指令"""
 
     if not isinstance(message, dict):
@@ -391,9 +579,6 @@ def main():
 
     try:
 
-        # 啟動時使用預設快捷鍵
-        manager.register_all(DEFAULT_HOTKEYS)
-
         # 啟動 Chrome 訊息監聽執行緒
         reader = threading.Thread(
             target=input_worker,
@@ -403,11 +588,15 @@ def main():
 
         reader.start()
 
+        
         send_message({
             "type": "READY",
-            "message": "快捷鍵已全部註冊",
+            "message": "Python 已啟動，等待快捷鍵設定",
+            "enabled": manager.enabled,
+            "suspended": manager.suspended,
             "hotkeys": manager.current_settings
         })
+
 
         while True:
 

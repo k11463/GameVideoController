@@ -1,4 +1,5 @@
-﻿
+﻿param([string]$ProjectRoot, [switch]$GuiConfirmed)
+
 $ErrorActionPreference = "Stop"
 
 # ========================================
@@ -7,7 +8,8 @@ $ErrorActionPreference = "Stop"
 
 $HostName = "com.gamevideocontroller.host"
 
-$RootPath = Split-Path -Parent $PSScriptRoot
+$RootPath = if ($ProjectRoot) { [System.IO.Path]::GetFullPath($ProjectRoot) } else { Split-Path -Parent $PSScriptRoot }
+if ($ProjectRoot) { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) }
 
 $ExePath = Join-Path $RootPath "Build\native_host.exe"
 
@@ -334,7 +336,7 @@ function Uninstall-NativeHost {
 # 主程式
 # ========================================
 
-Clear-Host
+if (-not $ProjectRoot) { Clear-Host }
 
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host " Game Video Controller - Uninstaller" -ForegroundColor Cyan
@@ -361,7 +363,7 @@ try {
 
     Write-Host ""
 
-    $Confirm = (Read-Host "確定解除安裝？(Y/N)").Trim()
+    $Confirm = if ($GuiConfirmed) { "Y" } elseif ($ProjectRoot) { "N" } else { (Read-Host "確定解除安裝？(Y/N)").Trim() }
 
     if ($Confirm -ine "Y") {
 

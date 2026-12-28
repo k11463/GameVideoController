@@ -1,4 +1,5 @@
-﻿
+﻿param([string]$ProjectRoot, [string]$GuiExtensionId)
+
 $ErrorActionPreference = "Stop"
 
 # ========================================
@@ -7,7 +8,8 @@ $ErrorActionPreference = "Stop"
 
 $HostName = "com.gamevideocontroller.host"
 
-$RootPath = Split-Path -Parent $PSScriptRoot
+$RootPath = if ($ProjectRoot) { [System.IO.Path]::GetFullPath($ProjectRoot) } else { Split-Path -Parent $PSScriptRoot }
+if ($ProjectRoot) { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) }
 
 $ExtensionPath = Join-Path $RootPath "ChromeExtension"
 
@@ -305,6 +307,12 @@ function Install-NativeHost {
 
     param([string]$ExtensionId)
 
+    if ($ProjectRoot -and (Test-Path -LiteralPath $RegistryPath)) {
+        $ExistingPath = (Get-Item -LiteralPath $RegistryPath).GetValue("")
+        if ($ExistingPath -and (Normalize-Path $ExistingPath) -ine (Normalize-Path $ManifestPath)) {
+            throw "其他位置已有安裝：$ExistingPath"
+        }
+    }
     $ManifestExisted = Test-Path -LiteralPath $ManifestPath
 
     $RegistryExisted = Test-Path -LiteralPath $RegistryPath
@@ -374,9 +382,7 @@ function Install-NativeHost {
         # 註冊 Registry
         Write-Step "正在註冊 Windows Registry..."
 
-        New-Item `
-            -Path $RegistryPath `
-            -Force | Out-Null
+        if (-not (Test-Path -LiteralPath $RegistryPath)) { New-Item -Path $RegistryPath -Force | Out-Null }
 
         Set-Item `
             -LiteralPath $RegistryPath `
@@ -448,9 +454,7 @@ function Install-NativeHost {
             # 回復 Registry
             if ($RegistryExisted) {
 
-                New-Item `
-                    -Path $RegistryPath `
-                    -Force | Out-Null
+                if (-not (Test-Path -LiteralPath $RegistryPath)) { New-Item -Path $RegistryPath -Force | Out-Null }
 
                 $RegistryKey = Get-Item -LiteralPath $RegistryPath
 
@@ -490,7 +494,7 @@ function Install-NativeHost {
 # 主程式
 # ========================================
 
-Clear-Host
+if (-not $ProjectRoot) { Clear-Host }
 
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host " Game Video Controller - Installer" -ForegroundColor Cyan
@@ -504,7 +508,11 @@ try {
 
     Test-RequiredFiles
 
-    $ExtensionId = Get-ExtensionId
+    if ($GuiExtensionId) {
+        if (-not (Test-ExtensionId $GuiExtensionId)) { throw "擴充功能 ID 格式錯誤" }
+        $ExtensionId = $GuiExtensionId
+    } elseif ($ProjectRoot) { throw "GUI 未提供擴充功能 ID" }
+    else { $ExtensionId = Get-ExtensionId }
 
     Install-NativeHost -ExtensionId $ExtensionId
 

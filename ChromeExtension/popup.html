@@ -164,6 +164,70 @@
         opacity: 0.5;
         cursor: not-allowed;
       }
+
+      /* 跳轉秒數設定 */
+      .seek-section {
+        margin-top: 16px;
+        padding-top: 15px;
+        border-top: 1px solid #555;
+      }
+
+      .seek-section h3 {
+        margin: 0 0 12px;
+        font-size: 16px;
+      }
+
+      .seek-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+
+      .seek-label {
+        flex: 1;
+        font-size: 13px;
+      }
+
+      .seek-input-group {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .seek-input {
+        box-sizing: border-box;
+        width: 100px;
+        padding: 9px;
+        background: #202124;
+        color: #e8eaed;
+        border: 1px solid #555;
+        border-radius: 5px;
+        text-align: center;
+        font-size: 13px;
+        outline: none;
+        transition: border-color 0.15s;
+      }
+
+      .seek-input:hover,
+      .seek-input:focus {
+        border-color: #8ab4f8;
+      }
+
+      .seek-input.invalid {
+        border-color: #f28b82;
+      }
+
+      .seek-input:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      .seek-unit {
+        font-size: 13px;
+        color: #aaa;
+      }
     </style>
   </head>
 
@@ -263,6 +327,70 @@
       </div>
 
       <p id="hotkeyStatus" class="hotkey-status info" role="status"></p>
+    </section>
+
+    <!-- 跳轉秒數設定 -->
+    <section class="seek-section">
+      <h3>跳轉秒數設定</h3>
+
+      <div class="seek-row">
+        <label class="seek-label" for="seekBackward"> 倒退秒數 </label>
+
+        <div class="seek-input-group">
+          <input
+            id="seekBackward"
+            class="seek-input"
+            type="number"
+            min="1"
+            max="3600"
+            step="1"
+            value="10"
+            disabled
+          />
+
+          <span class="seek-unit">秒</span>
+        </div>
+      </div>
+
+      <div class="seek-row">
+        <label class="seek-label" for="seekForward"> 快進秒數 </label>
+
+        <div class="seek-input-group">
+          <input
+            id="seekForward"
+            class="seek-input"
+            type="number"
+            min="1"
+            max="3600"
+            step="1"
+            value="10"
+            disabled
+          />
+
+          <span class="seek-unit">秒</span>
+        </div>
+      </div>
+
+      <div class="hotkey-hint">
+        可分別設定倒退與快進的秒數。
+        <br />
+        允許範圍：1～3600 秒。
+      </div>
+
+      <div class="hotkey-actions">
+        <button
+          id="resetSeekButton"
+          class="secondary-button"
+          type="button"
+          disabled
+        >
+          恢復預設
+        </button>
+
+        <button id="saveSeekButton" type="button" disabled>儲存設定</button>
+      </div>
+
+      <p id="seekStatus" class="hotkey-status info" role="status"></p>
     </section>
 
     <script src="popup.js"></script>

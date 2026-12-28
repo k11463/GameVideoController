@@ -1,19 +1,16 @@
 {
   "manifest_version": 3,
   "name": "Game Video Controller",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "遊戲內攻略影片快捷鍵控制器",
-
   "permissions": ["tabs", "storage", "scripting", "nativeMessaging"],
-
   "host_permissions": ["<all_urls>"],
-
   "background": {
     "service_worker": "background.js"
   },
-
   "action": {
     "default_popup": "popup.html",
     "default_title": "遊戲影片控制器"
-  }
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu4R4nLAUyDyN64bnQ94pAHrXIi3bEFV4TRrpXE1mTJ795/fD00gjlqoSwx+LuI3EBjfA332yrMmPmwZAyJh9G0/oAxcEChYOmgfpInieHtb/EiC39W1PyM537haAxWFRfcwvxVUXEAY5B3Wsgl9DLgwkUAAVDrKEq9eqkpb7ixDyCqsK4MBm6IaPrVRFjprKad9Wyfg0JnjXq9YP3gDTSxgcwenRBEbKxHdtnk1e/r75vEgn9XQ7jo+C+7XpggXtI4rEchT0z3qkje8gJfJUGg/3f6yDambrzRyEI09DMS3YW+4wGJSz0eTKFqK93HsFZC8zqlvENurvIZqSei2o7wIDAQAB"
 }

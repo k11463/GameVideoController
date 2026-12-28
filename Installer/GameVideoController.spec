@@ -5,7 +5,7 @@ a = Analysis(
     ['E:\\Users\\Desktop\\GameVideoController\\Installer\\manager.py'],
     pathex=[],
     binaries=[],
-    datas=[('E:\\Users\\Desktop\\GameVideoController\\Assets\\app.ico', 'Assets'), ('E:\\Users\\Desktop\\GameVideoController\\Installer\\install.ps1', 'Installer'), ('E:\\Users\\Desktop\\GameVideoController\\Installer\\uninstall.ps1', 'Installer')],
+    datas=[('E:\\Users\\Desktop\\GameVideoController\\Assets\\app.ico', 'Assets'), ('E:\\Users\\Desktop\\GameVideoController\\Installer\\install.ps1', 'Installer'), ('E:\\Users\\Desktop\\GameVideoController\\Installer\\uninstall.ps1', 'Installer'), ('E:\\Users\\Desktop\\GameVideoController\\ChromeExtension', 'ChromeExtension'), ('E:\\Users\\Desktop\\GameVideoController\\Build\\native_host.exe', 'Build')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

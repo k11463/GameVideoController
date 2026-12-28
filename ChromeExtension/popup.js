@@ -386,6 +386,9 @@ function setHotkeyBusy(busy) {
   hotkeyInputs.forEach((input) => {
     input.disabled = busy;
   });
+
+  // 等待目前 JavaScript 初始化完成後更新開關
+  queueMicrotask(updateHotkeysEnabledUI);
 }
 
 // ========================================
@@ -476,6 +479,8 @@ function interruptRecording(message) {
   validateHotkeys();
 
   showHotkeyStatus(message, "error");
+
+  updateHotkeysEnabledUI();
 }
 
 // 傳送錄製指令並等待 Background 回覆
@@ -547,7 +552,7 @@ function queueRecordingRequest(type) {
 
 // 開始錄製快捷鍵
 async function startRecording(input) {
-  if (hotkeyBusy) return;
+  if (hotkeyBusy || hotkeysEnabledBusy) return;
 
   if (recordingInput === input) return;
 
@@ -560,6 +565,8 @@ async function startRecording(input) {
   recordingInput = input;
 
   recordingReady = false;
+
+  updateHotkeysEnabledUI();
 
   input.classList.add("recording");
 
@@ -617,7 +624,9 @@ function stopRecording() {
 
   input.classList.remove("recording");
 
-  return queueRecordingRequest("END_RECORDING");
+  return queueRecordingRequest("END_RECORDING").finally(() => {
+    updateHotkeysEnabledUI();
+  });
 }
 
 // 取得 Windows 修飾鍵
@@ -882,7 +891,7 @@ async function loadHotkeySettings() {
 // ========================================
 
 saveHotkeysButton.addEventListener("click", async () => {
-  if (hotkeyBusy) return;
+  if (hotkeyBusy || hotkeysEnabledBusy) return;
 
   const task = stopRecording();
 
@@ -894,7 +903,11 @@ saveHotkeysButton.addEventListener("click", async () => {
 
     if (!validateHotkeys()) return;
 
-    showHotkeyStatus("正在註冊快捷鍵...");
+    showHotkeyStatus(
+      hotkeysEnabledState.enabled
+        ? "正在註冊快捷鍵..."
+        : "正在儲存快捷鍵設定...",
+    );
 
     const response = await chrome.runtime.sendMessage({
       type: "SET_HOTKEYS",
@@ -911,7 +924,14 @@ saveHotkeysButton.addEventListener("click", async () => {
 
     renderHotkeys();
 
-    showHotkeyStatus("快捷鍵已儲存並立即生效", "success");
+    await loadHotkeysEnabledState();
+
+    showHotkeyStatus(
+      hotkeysEnabledState.active
+        ? "快捷鍵已儲存並立即生效"
+        : "快捷鍵已儲存，目前尚未啟用",
+      "success",
+    );
   } catch (error) {
     showHotkeyStatus("儲存失敗：" + error.message, "error");
   } finally {
@@ -924,7 +944,7 @@ saveHotkeysButton.addEventListener("click", async () => {
 // ========================================
 
 resetHotkeysButton.addEventListener("click", async () => {
-  if (hotkeyBusy) return;
+  if (hotkeyBusy || hotkeysEnabledBusy) return;
 
   const task = stopRecording();
 
@@ -1212,6 +1232,8 @@ function renderConnectionStatus(status, message = "") {
   connectionPanel.title = message || CONNECTION_LABELS[status];
 
   updateReconnectButton();
+
+  queueMicrotask(updateHotkeysEnabledUI);
 }
 
 // ========================================
@@ -1291,6 +1313,8 @@ reconnectButton.addEventListener("click", async () => {
     reconnectBusy = false;
 
     updateReconnectButton();
+
+    updateHotkeysEnabledUI();
   }
 });
 
@@ -1299,3 +1323,226 @@ reconnectButton.addEventListener("click", async () => {
 // ========================================
 
 loadConnectionStatus();
+
+// ========================================
+// 快捷鍵啟用／停用
+// ========================================
+
+const hotkeysEnabledSwitch = document.getElementById("hotkeysEnabledSwitch");
+
+const hotkeysEnabledText = document.getElementById("hotkeysEnabledText");
+
+const hotkeysEnabledStatus = document.getElementById("hotkeysEnabledStatus");
+
+// 快捷鍵目前狀態
+let hotkeysEnabledState = {
+  enabled: true,
+  active: false,
+  suspended: false,
+  connected: false,
+  initialized: false,
+  error: "",
+};
+
+let hotkeysEnabledLoaded = false;
+let hotkeysEnabledBusy = false;
+let hotkeysEnabledVersion = 0;
+
+// ========================================
+// 更新開關介面
+// ========================================
+
+function updateHotkeysEnabledUI() {
+  const state = hotkeysEnabledState;
+
+  hotkeysEnabledSwitch.checked = state.enabled;
+
+  hotkeysEnabledSwitch.disabled =
+    !hotkeysEnabledLoaded ||
+    hotkeysEnabledBusy ||
+    hotkeyBusy ||
+    reconnectBusy ||
+    currentConnectionStatus !== "connected" ||
+    !state.connected ||
+    !state.initialized ||
+    state.suspended ||
+    recordingInput !== null;
+
+  let text = "";
+  let message = "";
+  let style = "";
+
+  if (hotkeysEnabledBusy) {
+    text = "切換中";
+    message = "正在切換全域快捷鍵狀態...";
+    style = "pending";
+  } else if (!hotkeysEnabledLoaded) {
+    text = "讀取中";
+    message = state.error || "正在讀取快捷鍵啟用狀態...";
+    style = state.error ? "error" : "pending";
+  } else if (!state.connected || currentConnectionStatus !== "connected") {
+    text = "未連線";
+    message = "Python 尚未連線，等待重新連線";
+    style = "pending";
+  } else if (!state.initialized) {
+    text = "初始化中";
+    message = "正在恢復快捷鍵設定...";
+    style = "pending";
+  } else if (state.suspended || recordingInput) {
+    text = "錄製中";
+    message = "正在錄製快捷鍵，暫時禁止切換開關";
+    style = "pending";
+  } else if (state.error) {
+    text = state.enabled && !state.active ? "啟用失敗" : "操作失敗";
+
+    message = state.error;
+    style = "error";
+  } else if (state.enabled && state.active) {
+    text = "已啟用";
+    message = "全域快捷鍵已啟用";
+    style = "enabled";
+  } else if (!state.enabled && !state.active) {
+    text = "已停用";
+    message = "全域快捷鍵已停用，仍可修改快捷鍵設定";
+    style = "disabled";
+  } else {
+    text = "狀態異常";
+    message = "快捷鍵實際狀態與儲存設定不一致";
+    style = "error";
+  }
+
+  hotkeysEnabledText.textContent = text;
+
+  hotkeysEnabledText.className = "hotkey-enabled-text " + style;
+
+  hotkeysEnabledStatus.textContent = message;
+
+  hotkeysEnabledStatus.className = "hotkey-enabled-status " + style;
+}
+
+// ========================================
+// 同步 Background 狀態
+// ========================================
+
+function applyHotkeysEnabledState(response) {
+  hotkeysEnabledState = {
+    enabled: response.enabled !== false,
+    active: response.active === true,
+    suspended: response.suspended === true,
+    connected: response.connected === true,
+    initialized: response.initialized === true,
+    error: response.error || "",
+  };
+
+  hotkeysEnabledLoaded = true;
+
+  updateHotkeysEnabledUI();
+}
+
+// ========================================
+// 載入快捷鍵開關設定
+// ========================================
+
+async function loadHotkeysEnabledState() {
+  const version = ++hotkeysEnabledVersion;
+
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "GET_HOTKEYS_ENABLED",
+    });
+
+    if (version !== hotkeysEnabledVersion) return;
+
+    if (!response?.success) {
+      throw new Error(response?.message || "無法取得快捷鍵啟用狀態");
+    }
+
+    applyHotkeysEnabledState(response);
+  } catch (error) {
+    if (version !== hotkeysEnabledVersion) return;
+
+    hotkeysEnabledLoaded = false;
+
+    hotkeysEnabledState.error = error.message;
+
+    updateHotkeysEnabledUI();
+  }
+}
+
+// ========================================
+// 接收快捷鍵狀態通知
+// ========================================
+
+chrome.runtime.onMessage.addListener((message) => {
+  if (message.type === "HOTKEYS_ENABLED_CHANGED") {
+    hotkeysEnabledVersion++;
+
+    applyHotkeysEnabledState(message);
+  }
+
+  if (message.type === "NATIVE_CONNECTION_CHANGED") {
+    loadHotkeysEnabledState();
+  }
+});
+
+// ========================================
+// 切換快捷鍵開關
+// ========================================
+
+hotkeysEnabledSwitch.addEventListener("change", async () => {
+  if (
+    hotkeysEnabledBusy ||
+    hotkeyBusy ||
+    reconnectBusy ||
+    !hotkeysEnabledLoaded ||
+    currentConnectionStatus !== "connected" ||
+    !hotkeysEnabledState.connected ||
+    !hotkeysEnabledState.initialized ||
+    hotkeysEnabledState.suspended ||
+    recordingInput
+  ) {
+    updateHotkeysEnabledUI();
+    return;
+  }
+
+  const enabled = hotkeysEnabledSwitch.checked;
+
+  hotkeysEnabledBusy = true;
+
+  const version = ++hotkeysEnabledVersion;
+
+  updateHotkeysEnabledUI();
+
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "SET_HOTKEYS_ENABLED",
+      enabled,
+    });
+
+    if (!response?.success) {
+      throw new Error(response?.message || "快捷鍵開關切換失敗");
+    }
+
+    if (version === hotkeysEnabledVersion) {
+      applyHotkeysEnabledState(response);
+    }
+
+    await loadHotkeysEnabledState();
+  } catch (error) {
+    await loadHotkeysEnabledState();
+
+    hotkeysEnabledState.error = error.message;
+  } finally {
+    hotkeysEnabledBusy = false;
+
+    updateHotkeysEnabledUI();
+  }
+});
+
+// ========================================
+// 初始化快捷鍵開關
+// ========================================
+
+updateHotkeysEnabledUI();
+
+loadHotkeysEnabledState();

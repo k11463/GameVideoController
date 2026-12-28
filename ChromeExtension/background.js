@@ -68,6 +68,15 @@ let recordingQueue = Promise.resolve();
 let nativeSuspended = false;
 let restoringHotkeys = Promise.resolve();
 
+// Python 實際的快捷鍵啟用狀態
+let nativeHotkeysEnabled = false;
+
+// 快捷鍵初始化是否完成
+let hotkeysInitialized = false;
+
+// 快捷鍵初始化或切換錯誤
+let hotkeysError = "";
+
 // ========================================
 // Python 連線狀態管理
 // ========================================
@@ -127,8 +136,9 @@ async function setRecordingSuspended(suspended) {
       throw new Error("Python 連線已變更");
     }
 
-    nativeSuspended = result.suspended;
-    currentHotkeys = result.hotkeys ?? currentHotkeys;
+    syncNativeHotkeyState(result);
+
+    notifyHotkeysEnabledStatus();
 
     if (!result.success || nativeSuspended !== suspended) {
       throw new Error(result.message || "快捷鍵狀態切換失敗");
@@ -271,6 +281,114 @@ function sendNativeRequest(type, data = {}) {
   });
 }
 
+// ========================================
+// 快捷鍵啟用／停用管理
+// ========================================
+
+// 取得已儲存的開關設定
+async function getHotkeysEnabled() {
+  const data = await chrome.storage.local.get("hotkeysEnabled");
+
+  // 第一次使用時預設啟用
+  return data.hotkeysEnabled !== false;
+}
+
+// 同步 Python 實際狀態
+function syncNativeHotkeyState(result) {
+  nativeHotkeysEnabled = result.enabled === true;
+  nativeSuspended = result.suspended === true;
+  currentHotkeys = result.hotkeys ?? currentHotkeys;
+}
+
+// 取得目前快捷鍵開關狀態
+async function getHotkeysEnabledStatus() {
+  const enabled = await getHotkeysEnabled();
+
+  return {
+    enabled,
+    active: nativeHotkeysEnabled && !nativeSuspended,
+    suspended: nativeSuspended,
+    connected: nativeReady,
+    initialized: hotkeysInitialized,
+    error: hotkeysError,
+  };
+}
+
+// 通知 Popup 快捷鍵狀態已變更
+function notifyHotkeysEnabledStatus() {
+  getHotkeysEnabledStatus()
+    .then((status) => {
+      return chrome.runtime.sendMessage({
+        type: "HOTKEYS_ENABLED_CHANGED",
+        ...status,
+      });
+    })
+    .catch(() => {});
+}
+
+// 啟用或停用全域快捷鍵
+async function setHotkeysEnabled(enabled, save = true) {
+  if (typeof enabled !== "boolean") {
+    throw new Error("快捷鍵啟用狀態格式錯誤");
+  }
+
+  if (!nativePort || !nativeReady) {
+    throw new Error("Python 尚未完成連線");
+  }
+
+  if (save && (recordingOwner || nativeSuspended)) {
+    throw new Error("請先結束快捷鍵錄製");
+  }
+
+  if (updatingHotkeys) {
+    throw new Error("正在更新快捷鍵，請稍後再試");
+  }
+
+  const port = nativePort;
+
+  updatingHotkeys = true;
+
+  try {
+    const result = await sendNativeRequest("SET_HOTKEYS_ENABLED", { enabled });
+
+    if (nativePort !== port) {
+      throw new Error("Python 連線已變更");
+    }
+
+    syncNativeHotkeyState(result);
+
+    if (!result.success || nativeHotkeysEnabled !== enabled) {
+      throw new Error(result.message || "快捷鍵開關切換失敗");
+    }
+
+    // Python 確認成功後才儲存
+    if (save) {
+      await chrome.storage.local.set({
+        hotkeysEnabled: enabled,
+      });
+    }
+
+    hotkeysError = "";
+
+    return enabled;
+  } catch (error) {
+    if (nativePort === port) {
+      hotkeysError = error.message;
+
+      // 回應逾時時，無法確定 Python 實際狀態
+      if (error.message === "Python 回應逾時") {
+        disconnectNativeHost(port, error.message);
+      }
+    }
+
+    throw error;
+  } finally {
+    updatingHotkeys = false;
+
+    notifyHotkeysEnabledStatus();
+  }
+}
+
 // 更新快捷鍵
 async function updateHotkeys(hotkeys, save = true) {
   if (save && (recordingOwner || nativeSuspended)) {
@@ -281,17 +399,21 @@ async function updateHotkeys(hotkeys, save = true) {
     throw new Error("正在更新快捷鍵，請稍後再試");
   }
 
+  const port = nativePort;
+
   updatingHotkeys = true;
 
   try {
-    const result = await sendNativeRequest("SET_HOTKEYS", {
-      hotkeys,
-    });
+    const result = await sendNativeRequest("SET_HOTKEYS", { hotkeys });
 
-    currentHotkeys = result.hotkeys ?? null;
+    if (nativePort !== port) {
+      throw new Error("Python 連線已變更");
+    }
+
+    syncNativeHotkeyState(result);
 
     if (!result.success) {
-      throw new Error(result.message || "快捷鍵註冊失敗");
+      throw new Error(result.message || "快捷鍵設定失敗");
     }
 
     // Python 確認成功後才保存設定
@@ -301,26 +423,68 @@ async function updateHotkeys(hotkeys, save = true) {
       });
     }
 
+    hotkeysError = "";
+
     return result.hotkeys;
+  } catch (error) {
+    if (nativePort === port) {
+      hotkeysError = error.message;
+
+      if (error.message === "Python 回應逾時") {
+        disconnectNativeHost(port, error.message);
+      }
+    }
+
+    throw error;
   } finally {
     updatingHotkeys = false;
+
+    notifyHotkeysEnabledStatus();
   }
 }
 
-// 載入已保存的快捷鍵
+// 恢復已儲存的快捷鍵及開關狀態
 async function restoreHotkeys(port) {
+  hotkeysInitialized = false;
+  hotkeysError = "";
+
   try {
-    const data = await chrome.storage.local.get("hotkeys");
+    const data = await chrome.storage.local.get(["hotkeys", "hotkeysEnabled"]);
 
     if (nativePort !== port || !nativeReady) return;
 
     const hotkeys = data.hotkeys || DEFAULT_HOTKEYS;
 
+    const enabled = data.hotkeysEnabled !== false;
+
+    // 先確保快捷鍵停用
+    await setHotkeysEnabled(false, false);
+
+    if (nativePort !== port) return;
+
+    // 載入快捷鍵設定
     await updateHotkeys(hotkeys, false);
 
-    console.log("快捷鍵設定已載入");
+    if (nativePort !== port) return;
+
+    // 恢復使用者的開關設定
+    await setHotkeysEnabled(enabled, false);
+
+    if (nativePort !== port) return;
+
+    console.log("快捷鍵設定已恢復：", enabled ? "已啟用" : "已停用");
   } catch (error) {
-    console.error("快捷鍵設定載入失敗：", error);
+    if (nativePort !== port) return;
+
+    hotkeysError = error.message;
+
+    console.error("快捷鍵設定恢復失敗：", error);
+  } finally {
+    if (nativePort === port) {
+      hotkeysInitialized = true;
+
+      notifyHotkeysEnabledStatus();
+    }
   }
 }
 
@@ -426,7 +590,12 @@ function resetNativeConnection(port, reason) {
   nativePort = null;
   nativeReady = false;
   nativeSuspended = false;
+  nativeHotkeysEnabled = false;
+  hotkeysInitialized = false;
+  hotkeysError = "";
   currentHotkeys = null;
+
+  notifyHotkeysEnabledStatus();
 
   const owner = recordingOwner;
 
@@ -488,7 +657,10 @@ function connectNativeHost() {
           connectionTimeoutTimer = null;
 
           nativeReady = true;
-          currentHotkeys = message.hotkeys ?? null;
+          hotkeysInitialized = false;
+          hotkeysError = "";
+
+          syncNativeHotkeyState(message);
 
           // 連線成功，重置重連間隔
           reconnectDelay = RECONNECT_MIN_DELAY;
@@ -506,7 +678,12 @@ function connectNativeHost() {
           break;
 
         case "HOTKEY":
-          if (!recordingOwner && !nativeSuspended) {
+          if (
+            hotkeysInitialized &&
+            nativeHotkeysEnabled &&
+            !recordingOwner &&
+            !nativeSuspended
+          ) {
             handleHotkey(message.action);
           }
 
@@ -516,6 +693,7 @@ function connectNativeHost() {
         case "HOTKEYS_SUSPENDED":
         case "HOTKEYS_RESUMED":
         case "HOTKEYS_UPDATED":
+        case "HOTKEYS_ENABLED_UPDATED":
         case "HOTKEYS_STATUS": {
           const request = pendingRequests.get(message.requestId);
 
@@ -768,6 +946,52 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
 
+    // 取得快捷鍵開關狀態
+    case "GET_HOTKEYS_ENABLED":
+      getHotkeysEnabledStatus()
+        .then((status) => {
+          sendResponse({
+            success: true,
+            ...status,
+          });
+        })
+        .catch((error) => {
+          sendResponse({
+            success: false,
+            message: error.message,
+          });
+        });
+
+      return true;
+
+    // 設定快捷鍵啟用／停用
+    case "SET_HOTKEYS_ENABLED":
+      enqueueRecording(async () => {
+        await restoringHotkeys;
+
+        if (!nativeReady || !hotkeysInitialized) {
+          throw new Error("快捷鍵尚未完成初始化");
+        }
+
+        await setHotkeysEnabled(message.enabled);
+
+        return getHotkeysEnabledStatus();
+      })
+        .then((status) => {
+          sendResponse({
+            success: true,
+            ...status,
+          });
+        })
+        .catch((error) => {
+          sendResponse({
+            success: false,
+            message: error.message,
+          });
+        });
+
+      return true;
+
     // 取得快捷鍵設定
     case "GET_HOTKEYS":
       chrome.storage.local
@@ -792,9 +1016,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     // 更新快捷鍵設定
     case "SET_HOTKEYS":
-      recordingQueue
-        .then(() => restoringHotkeys)
-        .then(() => updateHotkeys(message.hotkeys))
+      enqueueRecording(async () => {
+        await restoringHotkeys;
+        return updateHotkeys(message.hotkeys);
+      })
         .then((hotkeys) => {
           sendResponse({
             success: true,
@@ -812,9 +1037,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     // 恢復預設快捷鍵
     case "RESET_HOTKEYS":
-      recordingQueue
-        .then(() => restoringHotkeys)
-        .then(() => updateHotkeys(DEFAULT_HOTKEYS))
+      enqueueRecording(async () => {
+        await restoringHotkeys;
+        return updateHotkeys(DEFAULT_HOTKEYS);
+      })
         .then((hotkeys) => {
           sendResponse({
             success: true,

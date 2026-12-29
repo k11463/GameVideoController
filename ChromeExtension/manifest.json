@@ -10,7 +10,18 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "遊戲影片控制器"
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
   },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu4R4nLAUyDyN64bnQ94pAHrXIi3bEFV4TRrpXE1mTJ795/fD00gjlqoSwx+LuI3EBjfA332yrMmPmwZAyJh9G0/oAxcEChYOmgfpInieHtb/EiC39W1PyM537haAxWFRfcwvxVUXEAY5B3Wsgl9DLgwkUAAVDrKEq9eqkpb7ixDyCqsK4MBm6IaPrVRFjprKad9Wyfg0JnjXq9YP3gDTSxgcwenRBEbKxHdtnk1e/r75vEgn9XQ7jo+C+7XpggXtI4rEchT0z3qkje8gJfJUGg/3f6yDambrzRyEI09DMS3YW+4wGJSz0eTKFqK93HsFZC8zqlvENurvIZqSei2o7wIDAQAB"
 }

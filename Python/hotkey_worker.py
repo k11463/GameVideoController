@@ -255,6 +255,7 @@ def manual_test(seconds):
 # arbitrary executable command, raw keystroke stream or file operation is accepted.
 import json
 import hmac
+import hashlib
 import secrets
 import select
 import socket
@@ -411,6 +412,22 @@ def elevated_worker(port, token, key_state=None):
             poller.set_enabled(False)
 
 
+def verify_worker_integrity(executable):
+    # Generated at build time and embedded in the Native Host executable.
+    try:
+        from worker_build_hash import WORKER_SHA256
+    except ImportError as exc:
+        raise RuntimeError("缺少 Worker 完整性驗證資料，請重新打包") from exc
+    if not valid_nonce(WORKER_SHA256):
+        raise RuntimeError("Worker 完整性驗證資料無效")
+    with executable.open("rb") as stream:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if not secrets.compare_digest(digest.hexdigest(), WORKER_SHA256):
+        raise RuntimeError("Worker 完整性驗證失敗，請重新安裝可信任的版本")
+
+
 def launch_elevated_worker(port, token):
     """Request Windows UAC approval for the bundled worker only."""
     if sys.platform != "win32":
@@ -423,6 +440,9 @@ def launch_elevated_worker(port, token):
     else:
         executable = Path(sys.executable).resolve()
         args = [str(Path(__file__).resolve()), "--serve", str(port), token]
+
+    if getattr(sys, "frozen", False):
+        verify_worker_integrity(executable)
 
     shell = ctypes.WinDLL("shell32", use_last_error=True)
     execute = shell.ShellExecuteW

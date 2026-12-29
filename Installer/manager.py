@@ -1,5 +1,7 @@
 
 import os
+import ctypes
+from ctypes import wintypes
 import sys
 import json
 import winreg
@@ -23,7 +25,7 @@ from pathlib import Path
 # ==================================================
 
 APP_NAME = "Game Video Controller"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 HOST_NAME = "com.gamevideocontroller.host"
 
@@ -93,21 +95,17 @@ def set_install_path(path):
 # 介面配色
 # ==================================================
 
-BG = "#101521"
-PANEL = "#1b2231"
-PANEL_DARK = "#0b101a"
-
-TEXT = "#f1f5f9"
-TEXT_SECONDARY = "#94a3b8"
-
-PRIMARY = "#5751c9"
-PRIMARY_HOVER = "#6d67df"
-
-DANGER = "#a32e40"
-DANGER_HOVER = "#c43b50"
-
-SUCCESS = "#4ade80"
-WARNING = "#fbbf24"
+BG = "#fffaf5"
+PANEL = "#ffffff"
+PANEL_DARK = "#fff0df"
+TEXT = "#34302c"
+TEXT_SECONDARY = "#82766c"
+PRIMARY = "#e98625"
+PRIMARY_HOVER = "#d87416"
+DANGER = "#b94b38"
+DANGER_HOVER = "#a13c2c"
+SUCCESS = "#32845d"
+WARNING = "#a66b24"
 
 FONT = "Microsoft JhengHei UI"
 
@@ -193,9 +191,10 @@ def payload_files():
     extension = RESOURCE_PATH / "ChromeExtension"
     native = RESOURCE_PATH / "Build" / "native_host.exe"
     required = ("manifest.json", "background.js", "popup.html", "popup.css", "popup.js")
-    if not native.is_file() or not all((extension / name).is_file() for name in required):
+    worker = RESOURCE_PATH / "Build" / "hotkey_worker.exe"
+    if not native.is_file() or not worker.is_file() or not all((extension / name).is_file() for name in required):
         raise FileNotFoundError("找不到完整的內嵌安裝資源，請確認 Build 與 ChromeExtension。")
-    files = [(native, Path("Build") / native.name)]
+    files = [(native, Path("Build") / native.name), (worker, Path("Build") / worker.name)]
     for source in sorted(extension.rglob("*")):
         if source.is_file():
             files.append((source, Path("ChromeExtension") / source.relative_to(extension)))
@@ -252,7 +251,7 @@ def cleanup_owned_files():
         relative = Path(name)
         if relative.is_absolute() or ".." in relative.parts or not relative.parts:
             continue
-        if not (relative.parts[0] == "ChromeExtension" or relative == Path("Build/native_host.exe")):
+        if not (relative.parts[0] == "ChromeExtension" or relative in (Path("Build/native_host.exe"), Path("Build/hotkey_worker.exe"))):
             continue
         target = ROOT_PATH / relative
         if target.resolve() != target or not target.resolve().is_relative_to(ROOT_PATH):
@@ -280,7 +279,7 @@ def cleanup_owned_files():
     return removed, len(remaining)
 
 
-def prepare_install_files():
+def prepare_install_files(on_component=None):
     """Copy missing payload files only; never overwrite existing files."""
     files = payload_files()
     registered = get_registered_install_path()
@@ -298,13 +297,23 @@ def prepare_install_files():
         else:
             pending.append((source, destination))
     created = []
+    def report_components():
+        if on_component is None:
+            return
+        for key, group in (("exe", [pair for pair in files if pair[1] == Path("Build/native_host.exe")]),
+                           ("worker", [pair for pair in files if pair[1] == Path("Build/hotkey_worker.exe")]),
+                           ("extension", [pair for pair in files if pair[1].parts[0] == "ChromeExtension"])):
+            if group and all((ROOT_PATH / rel).is_file() and filecmp.cmp(src, ROOT_PATH / rel, shallow=False) for src, rel in group):
+                on_component(key)
     try:
+        report_components()
         for source, destination in pending:
             destination.parent.mkdir(parents=True, exist_ok=True)
             with source.open("rb") as src, destination.open("xb") as dst:
                 created.append(destination)
                 shutil.copyfileobj(src, dst)
             owned[destination.relative_to(ROOT_PATH).as_posix()] = file_digest(destination)
+            report_components()
         if created:
             save_owned_files(owned)
     except Exception:
@@ -468,6 +477,7 @@ def get_installation_status():
         "registry_path": registry_value,
         "manifest": manifest_valid,
         "exe": exe_exists,
+        "worker": (ROOT_PATH / "Build" / "hotkey_worker.exe").is_file(),
         "extension": extension_exists
     }
 
@@ -483,7 +493,7 @@ class InstallationManager:
         self.root = root
 
         self.root.title(APP_NAME)
-        self.root.geometry("600x750")
+        self.root.geometry("760x560")
         self.root.resizable(False, False)
         self.root.configure(bg=BG)
 
@@ -509,8 +519,8 @@ class InstallationManager:
 
         self.root.update_idletasks()
 
-        width = 600
-        height = 750
+        width = 760
+        height = 560
 
         x = (self.root.winfo_screenwidth() - width) // 2
         y = (self.root.winfo_screenheight() - height) // 2
@@ -519,252 +529,130 @@ class InstallationManager:
             f"{width}x{height}+{x}+{y}"
         )
 
+    def place_child(self, window, parent):
+        parent.update_idletasks()
+        window.update_idletasks()
+        w = max(window.winfo_width(), window.winfo_reqwidth())
+        h = max(window.winfo_height(), window.winfo_reqheight())
+        px, py = parent.winfo_rootx(), parent.winfo_rooty()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+        user = ctypes.windll.user32
+        user.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
+        user.MonitorFromWindow.restype = wintypes.HANDLE
+        user.GetMonitorInfoW.argtypes = (wintypes.HANDLE, ctypes.POINTER(MonitorInfo))
+        info = MonitorInfo()
+        info.cbSize = ctypes.sizeof(info)
+        if user.GetMonitorInfoW(user.MonitorFromWindow(parent.winfo_id(), 2), ctypes.byref(info)):
+            r = info.rcWork
+            left, top, right, bottom = r.left, r.top, r.right, r.bottom
+        else:
+            left, top, right, bottom = 0, 0, parent.winfo_screenwidth(), parent.winfo_screenheight()
+        x = px + pw + 12
+        if x + w > right:
+            x = px - w - 12
+        if x < left:
+            x = px + (pw - w) // 2
+        x = max(left, min(x, right - w))
+        y = max(top, min(py + (ph - h) // 2, bottom - h))
+        # SetWindowPos uses absolute coordinates even on monitors left of primary.
+        user.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT)
+        hwnd = int(window.wm_frame(), 0)
+        user.SetWindowPos(hwnd, None, x, y, 0, 0, 0x0015)
+
     def build_ui(self):
-
-        container = tk.Frame(
-            self.root,
-            bg=BG
-        )
-
-        container.pack(
-            fill="both",
-            expand=True,
-            padx=24,
-            pady=24
-        )
-
-        # 標題
-
-        tk.Label(
-            container,
-            text=APP_NAME,
-            font=(FONT, 22, "bold"),
-            bg=BG,
-            fg=TEXT
-        ).pack(anchor="w")
-
-        tk.Label(
-            container,
-            text="Native Host 安裝管理工具",
-            font=(FONT, 11),
-            bg=BG,
-            fg=TEXT_SECONDARY
-        ).pack(anchor="w", pady=(2, 4))
-
-        tk.Label(
-            container,
-            text=f"VERSION {APP_VERSION}",
-            font=("Segoe UI", 9),
-            bg=BG,
-            fg=TEXT_SECONDARY
-        ).pack(anchor="w")
-
-        # 安裝狀態
-
-        status_panel = tk.Frame(
-            container,
-            bg=PANEL
-        )
-
-        status_panel.pack(
-            fill="x",
-            pady=(20, 12)
-        )
-
-        tk.Label(
-            status_panel,
-            text="目前安裝狀態",
-            font=(FONT, 10),
-            bg=PANEL,
-            fg=TEXT_SECONDARY
-        ).pack(
-            anchor="w",
-            padx=16,
-            pady=(12, 4)
-        )
-
-        self.status_label = tk.Label(
-            status_panel,
-            font=(FONT, 20, "bold"),
-            bg=PANEL,
-            fg=TEXT
-        )
-
-        self.status_label.pack(
-            anchor="w",
-            padx=16
-        )
-
-        self.description_label = tk.Label(
-            status_panel,
-            font=(FONT, 10),
-            bg=PANEL,
-            fg=TEXT_SECONDARY,
-            wraplength=500,
-            justify="left"
-        )
-
-        self.description_label.pack(
-            anchor="w",
-            padx=16,
-            pady=(6, 14)
-        )
-
-        # 安裝位置
-        path_panel = tk.Frame(container, bg=PANEL)
-        path_panel.pack(fill="x", pady=(0, 12))
-        tk.Label(path_panel, text="安裝位置", font=(FONT, 11, "bold"),
-                 bg=PANEL, fg=TEXT).pack(anchor="w", padx=16, pady=(10, 4))
-        path_row = tk.Frame(path_panel, bg=PANEL)
+        header = tk.Frame(self.root, bg=PRIMARY, height=72)
+        header.pack(fill="x")
+        header.pack_propagate(False)
+        tk.Label(header, text=APP_NAME, font=("Segoe UI", 20, "bold"),
+                 bg=PRIMARY, fg="white").pack(side="left", padx=28)
+        tk.Label(header, text="V" + APP_VERSION, font=("Segoe UI", 11),
+                 bg=PRIMARY, fg="white").pack(side="right", padx=28)
+        self.steps = tk.Canvas(self.root, height=82, bg=BG, highlightthickness=0)
+        self.steps.pack(fill="x", padx=28)
+        self.steps.bind("<Configure>", lambda e: self.draw_steps())
+        container = tk.Frame(self.root, bg=BG)
+        container.pack(fill="both", expand=True, padx=32, pady=(0, 18))
+        self.status_label = tk.Label(container, font=(FONT, 23, "bold"), bg=BG, fg=TEXT)
+        self.status_label.pack(anchor="w")
+        self.description_label = tk.Label(container, font=(FONT, 11), bg=BG, fg=TEXT_SECONDARY,
+                                          wraplength=670, justify="left")
+        self.description_label.pack(anchor="w", pady=(4, 18))
+        self.path_panel = tk.Frame(container, bg=PANEL, highlightbackground="#efdfcf", highlightthickness=1)
+        self.path_panel.pack(fill="x", pady=(0, 12))
+        tk.Label(self.path_panel, text="安裝位置", font=(FONT, 11, "bold"), bg=PANEL, fg=TEXT).pack(anchor="w", padx=16, pady=(12, 6))
+        path_row = tk.Frame(self.path_panel, bg=PANEL)
         path_row.pack(fill="x", padx=16)
         self.path_var = tk.StringVar(value=str(ROOT_PATH))
-        self.path_entry = tk.Entry(path_row, textvariable=self.path_var,
-                                   font=(FONT, 10), bg=PANEL_DARK, fg=TEXT,
-                                   insertbackground=TEXT, disabledbackground=PANEL_DARK,
-                                   disabledforeground=TEXT_SECONDARY, relief="flat")
-        self.path_entry.pack(side="left", fill="x", expand=True, ipady=6)
-        self.browse_button = tk.Button(path_row, text="瀏覽", command=self.browse_install_path,
-                                       bg=PRIMARY, fg=TEXT, relief="flat")
-        self.browse_button.pack(side="right", padx=(8, 0))
-        self.default_button = tk.Button(path_panel, text="恢復預設路徑", command=self.reset_install_path,
-                                        bg=PANEL, fg=TEXT_SECONDARY, relief="flat")
-        self.default_button.pack(anchor="w", padx=16, pady=(2, 6))
-        self.path_entry.bind("<Return>", lambda event: self.refresh_status())
-        self.path_entry.bind("<FocusOut>", lambda event: self.refresh_status())
-
-        # 系統檢查
-
-        check_panel = tk.Frame(
-            container,
-            bg=PANEL_DARK
-        )
-
-        check_panel.pack(
-            fill="x",
-            pady=(0, 16)
-        )
-
-        tk.Label(
-            check_panel,
-            text="系統檢查",
-            font=(FONT, 11, "bold"),
-            bg=PANEL_DARK,
-            fg=TEXT
-        ).pack(
-            anchor="w",
-            padx=16,
-            pady=(12, 6)
-        )
-
+        self.path_entry = tk.Entry(path_row, textvariable=self.path_var, font=(FONT, 10), bg=BG, fg=TEXT,
+                                   insertbackground=TEXT, relief="flat", highlightthickness=1, highlightbackground="#e6d9cc")
+        self.path_entry.pack(side="left", fill="x", expand=True, ipady=7)
+        self.browse_button = self.make_button(path_row, "瀏覽", self.browse_install_path, secondary=True)
+        self.browse_button.pack(side="right", padx=(10, 0))
+        self.default_button = self.make_button(self.path_panel, "恢復預設路徑", self.reset_install_path, secondary=True)
+        self.default_button.pack(anchor="w", padx=16, pady=8)
+        self.path_entry.bind("<Return>", lambda e: self.refresh_status())
+        self.path_entry.bind("<FocusOut>", lambda e: self.refresh_status())
+        self.check_panel = tk.Frame(container, bg=PANEL, highlightbackground="#efdfcf", highlightthickness=1)
+        self.check_panel.pack(fill="x", pady=(0, 12))
+        tk.Label(self.check_panel, text="安裝元件", font=(FONT, 11, "bold"), bg=PANEL, fg=TEXT).grid(row=0, column=0, columnspan=2, sticky="w", padx=16, pady=(12, 6))
         self.check_labels = {}
-
-        checks = [
-            ("extension", "Chrome 擴充功能檔案"),
-            ("exe", "Native Host 執行檔"),
-            ("manifest", "Native Host JSON"),
-            ("registry", "Windows Registry")
-        ]
-
-        for key, name in checks:
-
-            row = tk.Frame(
-                check_panel,
-                bg=PANEL_DARK
-            )
-
-            row.pack(
-                fill="x",
-                padx=16,
-                pady=5
-            )
-
-            tk.Label(
-                row,
-                text=name,
-                font=(FONT, 10),
-                bg=PANEL_DARK,
-                fg=TEXT
-            ).pack(side="left")
-
-            label = tk.Label(
-                row,
-                font=(FONT, 10),
-                bg=PANEL_DARK
-            )
-
-            label.pack(side="right")
-
+        checks = [("extension", "Chrome 擴充功能"), ("exe", "Native Host"), ("worker", "相容模式 Worker"), ("manifest", "連線設定"), ("registry", "系統註冊")]
+        for i, (key, name) in enumerate(checks):
+            tile = tk.Frame(self.check_panel, bg=BG)
+            tile.grid(row=1+i//2, column=i%2, sticky="ew", padx=12, pady=4)
+            tk.Label(tile, text=name, font=(FONT, 10), bg=BG, fg=TEXT).pack(side="left", padx=9, pady=7)
+            label = tk.Label(tile, font=(FONT, 9), bg=BG)
+            label.pack(side="right", padx=9)
             self.check_labels[key] = label
+        self.check_panel.columnconfigure((0,1), weight=1, uniform="tiles")
+        tk.Frame(self.check_panel, bg=PANEL, height=8).grid(row=4, column=0)
+        progress_row = tk.Frame(container, bg=BG)
+        progress_row.pack(fill="x", pady=(2, 8))
+        self.percent_label = tk.Label(progress_row, text="0%", bg=BG, fg=PRIMARY, font=("Segoe UI", 12, "bold"))
+        self.percent_label.pack(side="right", padx=(12, 0))
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        style.configure("GVC.Horizontal.TProgressbar", background=PRIMARY, troughcolor="#eadbcb", bordercolor="#eadbcb", lightcolor=PRIMARY, darkcolor=PRIMARY)
+        self.main_progress = ttk.Progressbar(progress_row, maximum=100, mode="determinate", style="GVC.Horizontal.TProgressbar")
+        self.main_progress.pack(side="left", fill="x", expand=True, ipady=3)
+        self.completed_components = set()
+        footer = tk.Frame(self.root, bg=PANEL, highlightbackground="#efdfcf", highlightthickness=1)
+        footer.pack(side="bottom", fill="x", before=container)
+        self.make_button(footer, "重新檢查", self.refresh_status, secondary=True).pack(side="left", padx=20, pady=14)
+        self.action_button = self.make_button(footer, "開始安裝", self.handle_action)
+        self.action_button.pack(side="right", padx=(8, 20), pady=14)
+        self.update_button = self.make_button(footer, "更新 / 修復", self.handle_update)
+        self.update_button.pack(side="right", padx=8, pady=14)
+        self.make_button(footer, "關閉", self.close_window, secondary=True).pack(side="right", pady=14)
+        self.root.option_add("*Button.font", (FONT, 10))
 
-        tk.Frame(
-            check_panel,
-            height=8,
-            bg=PANEL_DARK
-        ).pack()
+    def make_button(self, parent, text, command, secondary=False):
+        return tk.Button(parent, text=text, command=command, font=(FONT, 10, "bold"),
+                         bg=PANEL_DARK if secondary else PRIMARY,
+                         fg=TEXT if secondary else "white", activebackground="#f5dfc8" if secondary else PRIMARY_HOVER,
+                         activeforeground=TEXT if secondary else "white", relief="flat", bd=0,
+                         cursor="hand2", padx=16, pady=8)
 
-        # 按鈕
-
-        buttons = tk.Frame(
-            container,
-            bg=BG
-        )
-
-        buttons.pack(fill="x")
-
-        self.action_button = tk.Button(
-            buttons,
-            font=(FONT, 12, "bold"),
-            fg=TEXT,
-            bg=PRIMARY,
-            activeforeground=TEXT,
-            activebackground=PRIMARY_HOVER,
-            relief="flat",
-            cursor="hand2",
-            pady=10,
-            command=self.handle_action
-        )
-
-        self.action_button.pack(
-            side="left",
-            fill="x",
-            expand=True,
-            padx=(0, 8)
-        )
-
-        tk.Button(
-            buttons,
-            text="關閉",
-            font=(FONT, 11),
-            bg="#303747",
-            fg=TEXT,
-            activebackground="#414b5e",
-            activeforeground=TEXT,
-            relief="flat",
-            cursor="hand2",
-            width=10,
-            pady=10,
-            command=self.close_window
-        ).pack(side="right")
-
-        self.update_button = tk.Button(
-            container, text="檢查更新 / 覆蓋更新", font=(FONT, 10),
-            bg=PRIMARY, fg=TEXT, relief="flat", command=self.handle_update,
-            state="disabled"
-        )
-        self.update_button.pack(fill="x", pady=(8, 0))
-
-        tk.Button(
-            container,
-            text="重新檢查",
-            font=(FONT, 10),
-            bg=BG,
-            fg=TEXT_SECONDARY,
-            activebackground=BG,
-            activeforeground=TEXT,
-            relief="flat",
-            cursor="hand2",
-            command=self.refresh_status
-        ).pack(pady=(8, 0))
+    def draw_steps(self, stage=None):
+        c = self.steps
+        c.delete("all")
+        width = c.winfo_width()
+        if width < 100:
+            return
+        installed = getattr(self, "info", {}).get("status") == "installed"
+        names = ("安裝狀態", "維護管理", "完成") if installed else ("準備安裝", "Chrome 設定", "安裝完成")
+        active = (1 if installed else 0) if stage is None else stage
+        xs = [width * (i + .5) / 3 for i in range(3)]
+        c.create_line(xs[0], 46, xs[-1], 46, fill="#eadbcb", width=3)
+        if active:
+            c.create_line(xs[0], 46, xs[active], 46, fill=PRIMARY, width=3)
+        for i, (x, name) in enumerate(zip(xs, names)):
+            c.create_text(x, 17, text=name, font=(FONT, 10), fill=TEXT if i <= active else TEXT_SECONDARY)
+            c.create_oval(x-13, 33, x+13, 59, fill=PRIMARY if i <= active else PANEL, outline=PRIMARY if i <= active else "#e3d4c5", width=2)
+            c.create_text(x, 46, text="✓" if i < active else str(i+1), fill="white" if i <= active else TEXT_SECONDARY, font=("Segoe UI", 11, "bold"))
 
     def browse_install_path(self):
         if self.busy or get_registry_info()[0]:
@@ -787,6 +675,10 @@ class InstallationManager:
     def sync_install_path(self):
         registry_exists, _, _ = get_registry_info()
         registered = get_registered_install_path()
+        if registry_exists:
+            self.path_panel.pack_forget()
+        elif not self.path_panel.winfo_manager():
+            self.path_panel.pack(fill="x", pady=(0, 12), before=self.check_panel)
         state = "disabled" if registry_exists else "normal"
         for widget in (self.path_entry, self.browse_button, self.default_button):
             widget.configure(state=state)
@@ -800,6 +692,23 @@ class InstallationManager:
             if not raw or not Path(raw).is_absolute():
                 raise ValueError("請輸入完整的絕對安裝路徑。")
             set_install_path(raw)
+
+    def show_components(self, completed):
+        self.completed_components = set(completed)
+        percent = len(self.completed_components) * 20
+        self.main_progress.configure(value=percent)
+        self.percent_label.configure(text=f"{percent}%")
+        for key, label in self.check_labels.items():
+            valid = key in self.completed_components
+            label.configure(text="✓" if valid else "○", fg=SUCCESS if valid else TEXT_SECONDARY,
+                            font=("Segoe UI Symbol", 15, "bold"))
+        if getattr(self, "busy", False) and hasattr(self, "progress") and self.progress.winfo_exists():
+            self.progress.configure(value=percent)
+            self.log_percent.configure(text=f"{percent}%")
+        self.root.update_idletasks()
+
+    def mark_component(self, key):
+        self.show_components(self.completed_components | {key})
 
     def refresh_status(self):
         if self.busy:
@@ -829,16 +738,17 @@ class InstallationManager:
             return
 
         status = self.info["status"]
+        self.root.update_idletasks()
+        self.root.geometry(f"760x{max(480, self.root.winfo_reqheight())}")
+        self.draw_steps()
+        if status == "installed":
+            if not self.update_button.winfo_manager():
+                self.update_button.pack(side="right", padx=8, pady=14)
+        else:
+            self.update_button.pack_forget()
         self.update_button.configure(state="normal" if status == "installed" else "disabled")
 
-        for key, label in self.check_labels.items():
-
-            valid = self.info[key]
-
-            label.configure(
-                text="正常" if valid else "缺少或異常",
-                fg=SUCCESS if valid else WARNING
-            )
+        self.show_components(key for key in self.check_labels if self.info[key])
 
         self.action_button.configure(
             state="normal",
@@ -854,7 +764,7 @@ class InstallationManager:
             )
 
             self.description_label.configure(
-                text="Native Host 已正確註冊至 Windows。"
+                text=("程式已就緒，可更新或解除安裝。" if self.info["worker"] else "已安裝舊版，請使用更新功能加入相容模式。")
             )
 
             self.action_button.configure(
@@ -981,17 +891,18 @@ class InstallationManager:
         status = self.info["status"]
         uninstall = status == "installed"
         action = "解除安裝" if uninstall else ("修復安裝" if status == "broken" else "安裝")
-        if not messagebox.askyesno(APP_NAME, f"確定要{action}？\n\n{ROOT_PATH}", parent=self.root):
+        if not messagebox.askyesno(APP_NAME, (f"確定要{action}？" if uninstall else f"確定要{action}？\n\n{ROOT_PATH}"), parent=self.root):
             return
         extension_id = None
         if not uninstall:
             try:
-                prepare_install_files()
+                self.show_components(set())
+                prepare_install_files(self.mark_component)
             except (OSError, ValueError, RuntimeError) as error:
                 messagebox.showerror(APP_NAME, str(error), parent=self.root)
                 self.refresh_status()
                 return
-            if not self.guide_extension_install():
+            if status == "new" and not self.guide_extension_install():
                 self.refresh_status()
                 return
             extension_id = self.choose_extension_id()
@@ -1021,11 +932,22 @@ class InstallationManager:
         self.log_window.protocol("WM_DELETE_WINDOW", self.close_log)
         self.log = tk.Text(self.log_window, bg=PANEL_DARK, fg=TEXT, wrap="word", font=(FONT, 10), state="disabled")
         self.log.pack(fill="both", expand=True, padx=12, pady=12)
-        self.progress = ttk.Progressbar(self.log_window, mode="indeterminate")
+        style = ttk.Style(self.log_window)
+        style.theme_use("clam")
+        style.configure("GVC.Horizontal.TProgressbar", background=PRIMARY, troughcolor=PANEL_DARK, bordercolor=PANEL_DARK, lightcolor=PRIMARY, darkcolor=PRIMARY)
+        self.progress = ttk.Progressbar(self.log_window, mode="indeterminate" if uninstall else "determinate", maximum=100, style="GVC.Horizontal.TProgressbar")
         self.progress.pack(fill="x", padx=12)
-        self.progress.start(12)
-        self.log_close = tk.Button(self.log_window, text="關閉", command=self.close_log, state="disabled")
+        self.log_percent = tk.Label(self.log_window, bg=BG, fg=PRIMARY, font=("Segoe UI", 12, "bold"))
+        self.log_percent.pack(pady=(4, 0))
+        if uninstall:
+            self.progress.start(12)
+            self.log_percent.configure(text="處理中…")
+        else:
+            self.show_components(self.completed_components)
+        self.log_close = self.make_button(self.log_window, "關閉", self.close_log)
+        self.log_close.configure(state="disabled")
         self.log_close.pack(pady=10)
+        self.place_child(self.log_window, self.root)
         args = ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-ProjectRoot", str(ROOT_PATH)]
         args += ["-GuiConfirmed"] if uninstall else ["-GuiExtensionId", extension_id]
         threading.Thread(target=self.run_script, args=(args,), daemon=True).start()
@@ -1051,12 +973,9 @@ class InstallationManager:
         tk.Label(window, text="Native Host 已完成註冊。\n請前往 Chrome 擴充功能管理頁面，\n點擊 Game Video Controller 的重新載入（↻）按鈕，\n再開啟擴充功能確認連線狀態。", font=(FONT, 11), bg=BG, fg=TEXT, justify="left", wraplength=440).pack(anchor="w", padx=24, pady=(0, 20))
         buttons = tk.Frame(window, bg=BG)
         buttons.pack(fill="x", padx=24, pady=(0, 24))
-        tk.Button(buttons, text="開啟 Chrome 擴充功能管理頁面", command=lambda: self.open_chrome_extensions(window), bg=PRIMARY, fg=TEXT, relief="flat", padx=12, pady=8).pack(side="left", fill="x", expand=True)
+        tk.Button(buttons, text="開啟 Chrome 擴充功能管理頁面", command=lambda: self.open_chrome_extensions(window), bg=PRIMARY, fg="white", relief="flat", padx=12, pady=8).pack(side="left", fill="x", expand=True)
         tk.Button(buttons, text="關閉", command=window.destroy, bg=PANEL, fg=TEXT, relief="flat", padx=16, pady=8).pack(side="right", padx=(8, 0))
-        window.update_idletasks()
-        x = (window.winfo_screenwidth() - window.winfo_reqwidth()) // 2
-        y = (window.winfo_screenheight() - window.winfo_reqheight()) // 2
-        window.geometry(f"+{x}+{y}")
+        self.place_child(window, self.log_window)
         self.root.wait_window(window)
 
     def guide_extension_install(self):
@@ -1100,9 +1019,10 @@ class InstallationManager:
         tk.Label(window, text="載入完成後，按下繼續以註冊固定擴充功能 ID。\n取消時會保留已準備的檔案，下次可繼續安裝。", justify="left", bg=BG, fg=TEXT_SECONDARY, font=(FONT, 10)).pack(anchor="w", padx=20, pady=14)
         footer = tk.Frame(window, bg=BG)
         footer.pack(fill="x", padx=20)
-        tk.Button(footer, text="已載入，繼續安裝", command=lambda: finish(True), bg=PRIMARY, fg=TEXT, relief="flat", pady=8).pack(side="left", fill="x", expand=True)
+        tk.Button(footer, text="已載入，繼續安裝", command=lambda: finish(True), bg=PRIMARY, fg="white", relief="flat", pady=8).pack(side="left", fill="x", expand=True)
         tk.Button(footer, text="取消", command=finish, bg=PANEL, fg=TEXT, relief="flat", pady=8, padx=15).pack(side="right", padx=(8, 0))
         window.protocol("WM_DELETE_WINDOW", finish)
+        self.place_child(window, self.root)
         self.root.wait_window(window)
         return result
 
@@ -1131,6 +1051,9 @@ class InstallationManager:
                 for line in process.stdout:
                     self.events.put(("log", line))
                 code = process.wait()
+                if code == 0 and self.uninstalling:
+                    self.events.put(("log", "等待相容模式 Worker 自動結束…\n"))
+                    time.sleep(22)
         except Exception as error:
             self.events.put(("log", str(error) + "\n"))
         finally:
@@ -1147,11 +1070,19 @@ class InstallationManager:
                 self.log.insert("end", value)
                 self.log.see("end")
                 self.log.configure(state="disabled")
+                if not self.uninstalling:
+                    if "Native Host JSON 已建立" in value and check_manifest():
+                        self.mark_component("manifest")
+                    # Reserve the final 20% for successful script completion and verification.
             else:
                 self.busy = False
                 self.progress.stop()
                 self.log_close.configure(state="normal")
                 self.refresh_status()
+                if not self.uninstalling:
+                    percent = len(self.completed_components) * 20
+                    self.progress.configure(value=percent)
+                    self.log_percent.configure(text=f"{percent}%")
                 if value == 0:
                     if self.uninstalling:
                         if messagebox.askyesno(APP_NAME, "Native Host 已解除註冊。請先在 Chrome 移除舊擴充功能。\n\n是否清理本安裝程式建立且未修改的檔案？\n既有檔案及使用者資料將保留。", parent=self.log_window):

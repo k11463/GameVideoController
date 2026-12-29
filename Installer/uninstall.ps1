@@ -345,7 +345,7 @@ Write-Host ""
 
 try {
 
-    Write-Host "安裝位置：$RootPath"
+    if (-not $GuiConfirmed) { Write-Host "安裝位置：$RootPath" }
 
     Write-Host ""
 

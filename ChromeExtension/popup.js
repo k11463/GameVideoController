@@ -4,7 +4,7 @@
 
 const tabSelect = document.getElementById("tabSelect");
 const selectButton = document.getElementById("selectButton");
-const detectButton = document.getElementById("detectButton");
+
 
 const targetTitle = document.getElementById("targetTitle");
 const targetUrl = document.getElementById("targetUrl");
@@ -54,7 +54,7 @@ function updateMediaButtons() {
     button.disabled = videoBusy || !hasTarget;
   });
 
-  detectButton.disabled = videoBusy || !hasTarget;
+
 
   selectButton.disabled = videoBusy || tabSelect.options.length === 0;
 
@@ -178,7 +178,8 @@ async function showTarget(tabId) {
 
   updateVideoIndicator("尚未偵測");
 
-  showVideoStatus("已指定分頁，尚未偵測影片");
+  showVideoStatus("已指定分頁，正在偵測影片");
+  await autoDetectVideo(tabId);
 
   updateMediaButtons();
 }
@@ -286,49 +287,48 @@ function updateMuteUI(muted) {
 // 手動偵測影片
 // ========================================
 
-detectButton.addEventListener("click", async () => {
-  if (videoBusy || selectedTargetTabId === null) {
-    return;
-  }
-
-  setVideoBusy(true);
-
+let detectionGeneration = 0;
+async function autoDetectVideo(tabId) {
+  const generation = ++detectionGeneration;
   updateVideoIndicator("偵測中", "detecting");
-
-  showVideoStatus("正在偵測影片...", "pending");
-
-  try {
-    const videos = await scanVideos(selectedTargetTabId);
-
-    if (videos.length === 0) {
-      updateVideoIndicator("未找到影片", "error");
-
-      showVideoStatus("沒有找到 HTML5 Video 播放器。", "error");
-
+  for (let attempt = 0; attempt < 6; attempt++) {
+    if (generation !== detectionGeneration || selectedTargetTabId !== tabId) return;
+    try {
+      const videos = await scanVideos(tabId);
+      if (generation !== detectionGeneration || selectedTargetTabId !== tabId) return;
+      const main = selectMainVideo(videos);
+      if (main) {
+        updateMuteUI(main.muted);
+        updateVideoIndicator("已偵測", "detected");
+        showVideoStatus("影片已就緒", "success");
+        return;
+      }
+    } catch (error) {
+      if (generation !== detectionGeneration || selectedTargetTabId !== tabId) return;
+      if (attempt === 5) { updateVideoIndicator("偵測失敗", "error"); showVideoStatus(error.message, "error"); return; }
+    }
+    if (attempt === 0) {
+      setTimeout(() => retryVideoDetection(tabId, generation), 1000);
       return;
     }
-
-    const playing = videos.filter(
-      (video) => !video.paused && !video.ended,
-    ).length;
-
-    const mainVideo = selectMainVideo(videos);
-
-    updateMuteUI(mainVideo.muted);
-
-    updateVideoIndicator("已偵測", "detected");
-
-    showVideoStatus(
-      `找到 ${videos.length} 個影片播放器，` + `${playing} 個正在播放。`,
-      "success",
-    );
-  } catch (error) {
-    updateVideoIndicator("偵測失敗", "error");
-
-    showVideoStatus("偵測失敗：" + error.message, "error");
-  } finally {
-    setVideoBusy(false);
   }
+}
+async function retryVideoDetection(tabId, generation) {
+  for (let i = 0; i < 10; i++) {
+    if (generation !== detectionGeneration || selectedTargetTabId !== tabId) return;
+    if (!videoBusy) {
+      try {
+        const main = selectMainVideo(await scanVideos(tabId));
+        if (generation !== detectionGeneration || selectedTargetTabId !== tabId) return;
+        if (main) { updateMuteUI(main.muted); updateVideoIndicator("已偵測", "detected"); showVideoStatus("影片已就緒", "success"); return; }
+      } catch (_) {}
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  if (generation === detectionGeneration && selectedTargetTabId === tabId) { updateVideoIndicator("未找到影片", "error"); showVideoStatus("尚未找到影片，播放影片後重新開啟此視窗即可再次偵測。"); }
+}
+chrome.tabs.onUpdated.addListener((id, change) => {
+  if (id === selectedTargetTabId && change.status === "complete" && !videoBusy) autoDetectVideo(id);
 });
 
 // ========================================
@@ -1655,6 +1655,12 @@ const hotkeysEnabledSwitch = document.getElementById("hotkeysEnabledSwitch");
 const hotkeysEnabledText = document.getElementById("hotkeysEnabledText");
 
 const hotkeysEnabledStatus = document.getElementById("hotkeysEnabledStatus");
+const standardModeButton = document.getElementById("standardModeButton");
+const compatibilityModeButton = document.getElementById("compatibilityModeButton");
+const hotkeyModeStatus = document.getElementById("hotkeyModeStatus");
+
+let hotkeyModeBusy = false;
+let hotkeyModeLocalError = "";
 
 // 快捷鍵目前狀態
 let hotkeysEnabledState = {
@@ -1664,6 +1670,11 @@ let hotkeysEnabledState = {
   connected: false,
   initialized: false,
   error: "",
+  preferredMode: "standard",
+  modeSupported: false,
+  mode: "standard",
+  modeState: "standard",
+  modeError: "",
 };
 
 let hotkeysEnabledLoaded = false;
@@ -1749,7 +1760,90 @@ function updateHotkeysEnabledUI() {
   controlHotkeysStatus.className = "summary-value " + style;
 
   controlHotkeysStatus.title = message;
+  updateHotkeyModeUI();
 }
+
+// ========================================
+// 快捷鍵偵測模式
+// ========================================
+
+function updateHotkeyModeUI() {
+  const state = hotkeysEnabledState;
+  const connected = state.connected && currentConnectionStatus === "connected";
+  const locked = !hotkeysEnabledLoaded || !connected || !state.initialized ||
+    !state.modeSupported || hotkeyModeBusy || hotkeyBusy || hotkeysEnabledBusy ||
+    reconnectBusy || state.suspended || recordingInput !== null;
+
+  const compatibilityActive = connected && state.mode === "compatibility" &&
+    state.modeState === "active";
+  const modeStarting = connected && state.modeState === "starting";
+  const standardActive = connected && !compatibilityActive;
+
+  standardModeButton.disabled = locked ||
+    (standardActive && !modeStarting && state.preferredMode === "standard" &&
+      !state.modeError && !hotkeyModeLocalError);
+  compatibilityModeButton.disabled = locked || modeStarting || compatibilityActive;
+
+  standardModeButton.className = standardActive ? "primary-button" : "secondary-button";
+  compatibilityModeButton.className = compatibilityActive ? "primary-button" : "secondary-button";
+  standardModeButton.setAttribute("aria-pressed", String(standardActive));
+  compatibilityModeButton.setAttribute("aria-pressed", String(compatibilityActive));
+
+  let text = "";
+  let style = "pending";
+  if (!connected || !state.initialized || !hotkeysEnabledLoaded) {
+    text = "等待 Python 連線及快捷鍵初始化";
+  } else if (!state.modeSupported) {
+    text = "目前 Native Host 未支援相容模式，請更新後重新連線";
+    style = "error";
+  } else if (hotkeyModeBusy || modeStarting) {
+    text = "正在等待管理員授權及 Worker 連線（目前仍為標準模式）";
+  } else if (hotkeyModeLocalError || state.modeError) {
+    text = (compatibilityActive ? "相容模式：" : "目前標準模式：") +
+      (hotkeyModeLocalError || state.modeError);
+    style = "error";
+  } else if (compatibilityActive) {
+    text = "相容模式已啟動，管理員 Worker 已連線";
+    style = "enabled";
+  } else if (state.preferredMode === "compatibility") {
+    text = "目前標準模式，已記憶相容模式；點擊相容模式重新授權啟動";
+  } else {
+    text = "標準模式已啟用";
+    style = "enabled";
+  }
+
+  hotkeyModeStatus.textContent = text;
+  hotkeyModeStatus.className = "hotkey-enabled-status " + style;
+}
+
+async function changeHotkeyMode(mode) {
+  if (hotkeyModeBusy) return;
+
+  hotkeyModeBusy = true;
+  hotkeyModeLocalError = "";
+  setHotkeyBusy(true);
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "SET_HOTKEY_MODE",
+      mode,
+    });
+    if (!response?.success) {
+      throw new Error(response?.message || "快捷鍵模式切換失敗");
+    }
+    // 重新查詢最新狀態，避免較晚返回的 starting 覆蓋 Worker 已連線狀態。
+    await loadHotkeysEnabledState();
+  } catch (error) {
+    hotkeyModeLocalError = error.message;
+    await loadHotkeysEnabledState();
+  } finally {
+    hotkeyModeBusy = false;
+    setHotkeyBusy(false);
+    updateHotkeysEnabledUI();
+  }
+}
+
+standardModeButton.addEventListener("click", () => changeHotkeyMode("standard"));
+compatibilityModeButton.addEventListener("click", () => changeHotkeyMode("compatibility"));
 
 // ========================================
 // 同步 Background 狀態
@@ -1763,6 +1857,11 @@ function applyHotkeysEnabledState(response) {
     connected: response.connected === true,
     initialized: response.initialized === true,
     error: response.error || "",
+    preferredMode: response.preferredMode === "compatibility" ? "compatibility" : "standard",
+    modeSupported: response.modeSupported === true,
+    mode: response.mode === "compatibility" ? "compatibility" : "standard",
+    modeState: response.modeState || "standard",
+    modeError: response.modeError || "",
   };
 
   hotkeysEnabledLoaded = true;
@@ -1981,3 +2080,33 @@ function loadAppVersion() {
 // ========================================
 
 loadAppVersion();
+
+const themeLightButton = document.getElementById("themeLightButton");
+const themeDarkButton = document.getElementById("themeDarkButton");
+let themeChangedByUser = false;
+let pendingThemeSave = Promise.resolve();
+
+function applyTheme(dark) {
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  themeLightButton.setAttribute("aria-pressed", String(!dark));
+  themeDarkButton.setAttribute("aria-pressed", String(dark));
+}
+
+function selectTheme(dark) {
+  themeChangedByUser = true;
+  applyTheme(dark);
+  const uiTheme = dark ? "dark" : "light";
+  // Save in click order, so a slow storage operation cannot overwrite the latest choice.
+  pendingThemeSave = pendingThemeSave
+    .then(() => chrome.storage.local.set({ uiTheme }))
+    .catch(console.error);
+}
+
+chrome.storage.local.get("uiTheme")
+  .then(data => {
+    if (!themeChangedByUser) applyTheme(data.uiTheme === "dark");
+  })
+  .catch(console.error);
+
+themeLightButton.addEventListener("click", () => selectTheme(false));
+themeDarkButton.addEventListener("click", () => selectTheme(true));

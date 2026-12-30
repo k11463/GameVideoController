@@ -87,6 +87,7 @@ function Test-RequiredFiles {
 
     $RequiredFiles = @(
         $ExePath,
+        (Join-Path $RootPath "Build\hotkey_worker.exe"),
         (Join-Path $ExtensionPath "manifest.json"),
         (Join-Path $ExtensionPath "background.js"),
         (Join-Path $ExtensionPath "popup.html"),

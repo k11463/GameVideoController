@@ -1,10 +1,14 @@
 
 import ctypes
+import settings_store
 import json
 import struct
 import sys
 import threading
 import queue
+import time
+import re
+from pathlib import Path
 
 from ctypes import wintypes
 from hotkey_worker import WorkerBridge, validate_settings as validate_worker_settings
@@ -102,6 +106,8 @@ class HotkeyManager:
     
     def __init__(self):
         self.registered = {}
+        self.mouse_bindings = {}
+        self.mouse_previous = {}
         self.current_settings = {
             action: config.copy()
             for action, config in DEFAULT_HOTKEYS.items()
@@ -162,6 +168,8 @@ class HotkeyManager:
     def unregister_all(self):
         """解除所有已註冊的快捷鍵"""
 
+        self.mouse_bindings.clear()
+        self.mouse_previous.clear()
         for hotkey_id in list(self.registered):
 
             if user32.UnregisterHotKey(None, hotkey_id):
@@ -187,6 +195,11 @@ class HotkeyManager:
 
             modifiers = config["modifiers"]
             key = config["key"]
+
+            if key in (5, 6):
+                self.mouse_bindings[(modifiers, key)] = action
+                self.mouse_previous[key] = bool(user32.GetAsyncKeyState(key) & 0x8000)
+                continue
 
             success = user32.RegisterHotKey(
                 None,
@@ -231,7 +244,7 @@ class HotkeyManager:
 
         if (
             settings == self.current_settings
-            and len(self.registered) == len(settings)
+            and len(self.registered) + len(self.mouse_bindings) == len(settings)
         ):
             return
 
@@ -291,7 +304,7 @@ class HotkeyManager:
         # 已正常啟用，不重複註冊
         if (
             self.enabled
-            and len(self.registered) == len(self.current_settings)
+            and len(self.registered) + len(self.mouse_bindings) == len(self.current_settings)
         ):
             return
 
@@ -326,7 +339,7 @@ class HotkeyManager:
 
         if (
             not self.suspended
-            and len(self.registered) == len(self.current_settings)
+            and len(self.registered) + len(self.mouse_bindings) == len(self.current_settings)
         ):
             return
 
@@ -341,6 +354,19 @@ class HotkeyManager:
             raise
 
         self.suspended = False
+
+    def poll_mouse(self):
+        if not self.enabled or self.suspended or not self.mouse_bindings:
+            return
+        down = lambda vk: bool(user32.GetAsyncKeyState(vk) & 0x8000)
+        mods = sum(flag for flag, keys in ((1,(0x12,)),(2,(0x11,)),(4,(0x10,)),(8,(0x5B,0x5C))) if any(down(k) for k in keys))
+        for key in self.mouse_previous:
+            pressed = down(key)
+            if pressed and not self.mouse_previous[key]:
+                action = self.mouse_bindings.get((mods,key))
+                if action:
+                    send_message({"type":"HOTKEY", "action":action})
+            self.mouse_previous[key] = pressed
 
     def get_action(self, hotkey_id):
         """取得快捷鍵對應功能"""
@@ -576,6 +602,55 @@ def input_worker(thread_id):
 
 
 
+# Local, same-user installer request; never expose a network listener.
+INSTALL_ROOT = (Path(sys.executable).resolve().parent.parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent)
+UNINSTALL_REQUEST = INSTALL_ROOT / ".gvc-uninstall-request.json"
+active_uninstall = None
+
+
+def read_uninstall_request():
+    try:
+        data = json.loads(UNINSTALL_REQUEST.read_text(encoding="utf-8"))
+        token = data.get("token")
+        expires = data.get("expires")
+        if isinstance(token, str) and re.fullmatch(r"[0-9a-f]{64}", token) and type(expires) in (int, float) and 0 < expires - time.time() <= 15:
+            return token
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def uninstall_tick():
+    global active_uninstall
+    token = read_uninstall_request()
+    if token and token != active_uninstall:
+        active_uninstall = token
+        send_message({"type": "INSTALLER_UNINSTALL", "token": token})
+
+
+def uninstall_reply(message, manager):
+    token = message.get("token")
+    if not token or token != active_uninstall or token != read_uninstall_request():
+        return
+    state = message.get("state")
+    if state not in ("accepted", "success", "error"):
+        return
+    if state == "accepted":
+        manager.unregister_all()
+        manager.standard.enabled = False
+    target = INSTALL_ROOT / (".gvc-uninstall-" + token + ".json")
+    # Atomic publication; unique temporary name per native process.
+    import os
+    temp = target.with_name(target.name + "." + str(os.getpid()) + ".tmp")
+    try:
+        temp.write_text(json.dumps({"token": token, "state": state, "message": str(message.get("message", ""))[:500]}), encoding="utf-8")
+        temp.replace(target)
+    finally:
+        temp.unlink(missing_ok=True)
+    if state == "accepted":
+        send_message({"type": "INSTALLER_UNINSTALL_COMMIT", "token": token})
+
+
 def process_message(message, manager):
     """在主執行緒處理 Chrome 傳來的指令"""
 
@@ -584,6 +659,23 @@ def process_message(message, manager):
 
     message_type = message.get("type")
     request_id = message.get("requestId")
+
+    if message_type == "INSTALLER_UNINSTALL_RESULT":
+        uninstall_reply(message, manager)
+        return
+
+    if message_type in ("GET_PREFERENCES", "SAVE_PREFERENCES"):
+        response = {"type": "PREFERENCES_RESULT", "requestId": request_id}
+        try:
+            if message_type == "GET_PREFERENCES":
+                data = settings_store.load(validate_worker_settings)
+            else:
+                data = settings_store.save(message.get("settings"), validate_worker_settings)
+            response.update(success=True, settings=data)
+        except Exception as error:
+            response.update(success=False, message=str(error))
+        send_message(response)
+        return
 
     # 心跳檢測
     if message_type == "PING":
@@ -662,10 +754,20 @@ def main():
     )
 
     timer_id = 0
+    uninstall_timer = 0
+    mouse_timer = 0
     try:
         timer_id = user32.SetTimer(None, 0, 5000, None)
         if not timer_id:
             raise RuntimeError("無法建立 Worker 心跳計時器")
+
+        uninstall_timer = user32.SetTimer(None, 0, 250, None)
+        if not uninstall_timer:
+            raise RuntimeError("無法建立解除安裝計時器")
+
+        mouse_timer = user32.SetTimer(None, 0, 10, None)
+        if not mouse_timer:
+            raise RuntimeError("無法建立滑鼠計時器")
 
         # 啟動 Chrome 訊息監聽執行緒
         reader = threading.Thread(
@@ -711,6 +813,13 @@ def main():
                         "action": action
                     })
 
+            elif msg.message == WM_TIMER and msg.wParam == mouse_timer:
+                if manager.mode == "standard":
+                    manager.standard.poll_mouse()
+
+            elif msg.message == WM_TIMER and msg.wParam == uninstall_timer:
+                uninstall_tick()
+
             elif msg.message == WM_TIMER and msg.wParam == timer_id:
                 manager.heartbeat()
 
@@ -743,6 +852,10 @@ def main():
         })
 
     finally:
+        if mouse_timer:
+            user32.KillTimer(None, mouse_timer)
+        if uninstall_timer:
+            user32.KillTimer(None, uninstall_timer)
         if timer_id:
             user32.KillTimer(None, timer_id)
 

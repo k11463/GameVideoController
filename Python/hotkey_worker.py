@@ -62,7 +62,7 @@ def validate_settings(settings):
             raise ValueError(f"Invalid modifiers: {action}")
         if (
             type(key) is not int
-            or not 0x08 <= key <= 0xFE
+            or not (key in (5, 6) or 0x08 <= key <= 0xFE)
             or key in MODIFIER_VKS
         ):
             raise ValueError(f"Invalid keyboard virtual key: {action}")

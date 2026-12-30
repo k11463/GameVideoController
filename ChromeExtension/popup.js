@@ -634,6 +634,8 @@ function cloneHotkeys(hotkeys) {
 }
 
 function getKeyName(key) {
+  if (key === 5) return "Mouse 4";
+  if (key === 6) return "Mouse 5";
   // 英文字母與數字
   if ((key >= 0x41 && key <= 0x5a) || (key >= 0x30 && key <= 0x39)) {
     return String.fromCharCode(key);
@@ -1001,6 +1003,18 @@ hotkeyInputs.forEach((input) => {
   });
 });
 
+// Capture only the two side buttons while recording.
+document.addEventListener("mousedown", async event => {
+  if (!recordingInput || ![3,4].includes(event.button)) return;
+  event.preventDefault(); event.stopPropagation();
+  if (!recordingReady || hotkeyBusy) return;
+  const input = recordingInput;
+  draftHotkeys[input.dataset.action] = {modifiers: getModifiers(event), key: event.button === 3 ? 5 : 6};
+  const task = stopRecording();
+  input.blur(); renderHotkeys();
+  try { await task; if (validateHotkeys()) showHotkeyStatus("快捷鍵已修改，請點擊儲存設定"); }
+  catch (error) { showHotkeyStatus("恢復快捷鍵失敗：" + error.message, "error"); }
+}, true);
 // 接收鍵盤按鍵
 document.addEventListener(
   "keydown",
@@ -1655,8 +1669,6 @@ const hotkeysEnabledSwitch = document.getElementById("hotkeysEnabledSwitch");
 const hotkeysEnabledText = document.getElementById("hotkeysEnabledText");
 
 const hotkeysEnabledStatus = document.getElementById("hotkeysEnabledStatus");
-const standardModeButton = document.getElementById("standardModeButton");
-const compatibilityModeButton = document.getElementById("compatibilityModeButton");
 const hotkeyModeStatus = document.getElementById("hotkeyModeStatus");
 
 let hotkeyModeBusy = false;
@@ -1770,25 +1782,9 @@ function updateHotkeysEnabledUI() {
 function updateHotkeyModeUI() {
   const state = hotkeysEnabledState;
   const connected = state.connected && currentConnectionStatus === "connected";
-  const locked = !hotkeysEnabledLoaded || !connected || !state.initialized ||
-    !state.modeSupported || hotkeyModeBusy || hotkeyBusy || hotkeysEnabledBusy ||
-    reconnectBusy || state.suspended || recordingInput !== null;
-
   const compatibilityActive = connected && state.mode === "compatibility" &&
     state.modeState === "active";
   const modeStarting = connected && state.modeState === "starting";
-  const standardActive = connected && !compatibilityActive;
-
-  standardModeButton.disabled = locked ||
-    (standardActive && !modeStarting && state.preferredMode === "standard" &&
-      !state.modeError && !hotkeyModeLocalError);
-  compatibilityModeButton.disabled = locked || modeStarting || compatibilityActive;
-
-  standardModeButton.className = standardActive ? "primary-button" : "secondary-button";
-  compatibilityModeButton.className = compatibilityActive ? "primary-button" : "secondary-button";
-  standardModeButton.setAttribute("aria-pressed", String(standardActive));
-  compatibilityModeButton.setAttribute("aria-pressed", String(compatibilityActive));
-
   let text = "";
   let style = "pending";
   if (!connected || !state.initialized || !hotkeysEnabledLoaded) {
@@ -1806,7 +1802,7 @@ function updateHotkeyModeUI() {
     text = "相容模式已啟動，管理員 Worker 已連線";
     style = "enabled";
   } else if (state.preferredMode === "compatibility") {
-    text = "目前標準模式，已記憶相容模式；點擊相容模式重新授權啟動";
+    text = "目前使用標準模式（自動備援）";
   } else {
     text = "標準模式已啟用";
     style = "enabled";
@@ -1815,35 +1811,6 @@ function updateHotkeyModeUI() {
   hotkeyModeStatus.textContent = text;
   hotkeyModeStatus.className = "hotkey-enabled-status " + style;
 }
-
-async function changeHotkeyMode(mode) {
-  if (hotkeyModeBusy) return;
-
-  hotkeyModeBusy = true;
-  hotkeyModeLocalError = "";
-  setHotkeyBusy(true);
-  try {
-    const response = await chrome.runtime.sendMessage({
-      type: "SET_HOTKEY_MODE",
-      mode,
-    });
-    if (!response?.success) {
-      throw new Error(response?.message || "快捷鍵模式切換失敗");
-    }
-    // 重新查詢最新狀態，避免較晚返回的 starting 覆蓋 Worker 已連線狀態。
-    await loadHotkeysEnabledState();
-  } catch (error) {
-    hotkeyModeLocalError = error.message;
-    await loadHotkeysEnabledState();
-  } finally {
-    hotkeyModeBusy = false;
-    setHotkeyBusy(false);
-    updateHotkeysEnabledUI();
-  }
-}
-
-standardModeButton.addEventListener("click", () => changeHotkeyMode("standard"));
-compatibilityModeButton.addEventListener("click", () => changeHotkeyMode("compatibility"));
 
 // ========================================
 // 同步 Background 狀態

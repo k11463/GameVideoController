@@ -71,6 +71,12 @@ let restoringHotkeys = Promise.resolve();
 // Python 實際的快捷鍵啟用狀態
 let nativeHotkeysEnabled = false;
 
+// 快捷鍵偵測模式：只在 Popup 手動要求時啟動管理員 Worker。
+let nativeModeSupported = false;
+let nativeMode = "standard";
+let nativeModeState = "standard";
+let nativeModeError = "";
+
 // 快捷鍵初始化是否完成
 let hotkeysInitialized = false;
 
@@ -154,9 +160,15 @@ async function setRecordingSuspended(suspended) {
   }
 }
 
+function isPopupSender(sender) {
+  return sender?.id === chrome.runtime.id &&
+    sender.url === chrome.runtime.getURL("popup.html") && !sender.tab;
+}
+
 // Popup 專用連線
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "hotkey-recording") return;
+  if (!isPopupSender(port.sender)) { port.disconnect(); return; }
 
   let closed = false;
 
@@ -298,14 +310,30 @@ function syncNativeHotkeyState(result) {
   nativeHotkeysEnabled = result.enabled === true;
   nativeSuspended = result.suspended === true;
   currentHotkeys = result.hotkeys ?? currentHotkeys;
+
+  // 舊版 Native Host 沒有模式欄位，維持原有功能。
+  if (result.mode === "standard" || result.mode === "compatibility") {
+    nativeModeSupported = true;
+    nativeMode = result.mode;
+    nativeModeState = ["standard", "starting", "active"].includes(result.modeState)
+      ? result.modeState
+      : "standard";
+    nativeModeError = typeof result.modeError === "string" ? result.modeError : "";
+  }
 }
 
 // 取得目前快捷鍵開關狀態
 async function getHotkeysEnabledStatus() {
-  const enabled = await getHotkeysEnabled();
+  const data = await chrome.storage.local.get(["hotkeysEnabled", "hotkeyMode"]);
+  const enabled = data.hotkeysEnabled !== false;
 
   return {
     enabled,
+    preferredMode: data.hotkeyMode === "compatibility" ? "compatibility" : "standard",
+    modeSupported: nativeModeSupported,
+    mode: nativeMode,
+    modeState: nativeModeState,
+    modeError: nativeModeError,
     active: nativeHotkeysEnabled && !nativeSuspended,
     suspended: nativeSuspended,
     connected: nativeReady,
@@ -324,6 +352,53 @@ function notifyHotkeysEnabledStatus() {
       });
     })
     .catch(() => {});
+}
+
+// 切換偵測模式；Native Host 會立即回覆 starting，UAC 在背景等待。
+// 儲存使用者選擇，但不在 Chrome 啟動或重新連線時自動請求管理員授權。
+async function setHotkeyMode(mode) {
+  if (!["standard", "compatibility"].includes(mode)) {
+    throw new Error("無效的快捷鍵模式");
+  }
+
+  if (!nativeReady || !hotkeysInitialized) {
+    throw new Error("快捷鍵尚未完成初始化");
+  }
+
+  if (!nativeModeSupported) {
+    throw new Error("請先更新 Native Host");
+  }
+
+  if (recordingOwner || nativeSuspended || updatingHotkeys) {
+    throw new Error("請先結束快捷鍵錄製或設定操作");
+  }
+
+  const port = nativePort;
+
+  try {
+    const result = await sendNativeRequest("SET_HOTKEY_MODE", { mode });
+
+    if (nativePort !== port) {
+      throw new Error("Python 連線已變更");
+    }
+
+    if (!result.success) {
+      throw new Error(result.message || "快捷鍵模式切換失敗");
+    }
+
+    // 即使 UAC 隨後被取消，也保留使用者選擇。
+    // 實際模式依 Native Host 回報顯示，不會誤標為已啟動。
+    await writePreferences({ hotkeyMode: mode });
+  } catch (error) {
+    if (nativePort === port && error.message === "Python 回應逾時") {
+      disconnectNativeHost(port, error.message);
+    }
+    throw error;
+  } finally {
+    notifyHotkeysEnabledStatus();
+  }
+
+  return getHotkeysEnabledStatus();
 }
 
 // 啟用或停用全域快捷鍵
@@ -363,7 +438,7 @@ async function setHotkeysEnabled(enabled, save = true) {
 
     // Python 確認成功後才儲存
     if (save) {
-      await chrome.storage.local.set({
+      await writePreferences({
         hotkeysEnabled: enabled,
       });
     }
@@ -418,7 +493,7 @@ async function updateHotkeys(hotkeys, save = true) {
 
     // Python 確認成功後才保存設定
     if (save) {
-      await chrome.storage.local.set({
+      await writePreferences({
         hotkeys: result.hotkeys,
       });
     }
@@ -443,13 +518,50 @@ async function updateHotkeys(hotkeys, save = true) {
   }
 }
 
+// Only preferences are persisted; tab IDs and connection state stay local.
+const preferenceKeys = ["hotkeys", "hotkeysEnabled", "hotkeyMode", "seekDuration"];
+let preferenceQueue = Promise.resolve();
+function queuePreferences(task) {
+  const next = preferenceQueue.then(task);
+  preferenceQueue = next.catch(() => {});
+  return next;
+}
+async function writePreferences(patch) {
+  return queuePreferences(async () => {
+    const local = await chrome.storage.local.get("pendingPreferences");
+    const pending = {...(local.pendingPreferences || {}), ...patch};
+    await chrome.storage.local.set({...patch, pendingPreferences: pending});
+    if (!nativeReady) return; // Retry on next connection.
+    const result = await sendNativeRequest("SAVE_PREFERENCES", {settings: pending});
+    if (!result.success) throw new Error(result.message || "設定備份失敗");
+    await chrome.storage.local.remove("pendingPreferences");
+  });
+}
+async function restorePreferences(port) {
+  return queuePreferences(async () => {
+    const local = await chrome.storage.local.get([...preferenceKeys, "pendingPreferences"]);
+    const response = await sendNativeRequest("GET_PREFERENCES");
+    if (!response.success) throw new Error(response.message || "設定讀取失敗");
+    if (nativePort !== port) throw new Error("Python 連線已變更");
+    const defaults = {hotkeys: DEFAULT_HOTKEYS, hotkeysEnabled: true, hotkeyMode: "compatibility", seekDuration: DEFAULT_SEEK_DURATION};
+    const existing = Object.fromEntries(preferenceKeys.filter(k => local[k] !== undefined).map(k => [k, local[k]]));
+    const settings = {...defaults, ...(response.settings === null ? existing : response.settings), ...(local.pendingPreferences || {}), hotkeyMode: "compatibility"};
+    const saved = await sendNativeRequest("SAVE_PREFERENCES", {settings});
+    if (!saved.success) throw new Error(saved.message || "設定備份失敗");
+    if (nativePort !== port) throw new Error("Python 連線已變更");
+    await chrome.storage.local.set(settings);
+    await chrome.storage.local.remove("pendingPreferences");
+  });
+}
+
 // 恢復已儲存的快捷鍵及開關狀態
 async function restoreHotkeys(port) {
   hotkeysInitialized = false;
   hotkeysError = "";
 
   try {
-    const data = await chrome.storage.local.get(["hotkeys", "hotkeysEnabled"]);
+    await restorePreferences(port);
+    const data = await chrome.storage.local.get(["hotkeys", "hotkeysEnabled", "hotkeyMode"]);
 
     if (nativePort !== port || !nativeReady) return;
 
@@ -473,6 +585,20 @@ async function restoreHotkeys(port) {
     if (nativePort !== port) return;
 
     console.log("快捷鍵設定已恢復：", enabled ? "已啟用" : "已停用");
+    if (enabled && nativeModeSupported) {
+      const session = await chrome.storage.session.get("autoModeAttempted");
+      if (nativePort !== port) return;
+      if (!session.autoModeAttempted) {
+        await chrome.storage.session.set({autoModeAttempted: true});
+        if (nativePort !== port) return;
+        try {
+          const win = await chrome.windows.getLastFocused();
+          if (win.focused && win.type === "normal") compatibilityPopupWindow = win.id;
+        } catch (_) {}
+        const result = await sendNativeRequest("SET_HOTKEY_MODE", {mode: "compatibility"});
+        if (nativePort === port) syncNativeHotkeyState(result);
+      }
+    }
   } catch (error) {
     if (nativePort !== port) return;
 
@@ -594,6 +720,10 @@ function resetNativeConnection(port, reason) {
   hotkeysInitialized = false;
   hotkeysError = "";
   currentHotkeys = null;
+  nativeModeSupported = false;
+  nativeMode = "standard";
+  nativeModeState = "standard";
+  nativeModeError = "";
 
   notifyHotkeysEnabledStatus();
 
@@ -645,10 +775,29 @@ function connectNativeHost() {
       disconnectNativeHost(port, "Python 啟動連線逾時");
     }, CONNECTION_TIMEOUT);
 
+    let uninstallToken = null;
     port.onMessage.addListener((message) => {
       if (nativePort !== port) return;
 
       switch (message.type) {
+        case "INSTALLER_UNINSTALL": {
+          if (!nativeReady || !/^[0-9a-f]{64}$/.test(message.token) || uninstallToken === message.token) break;
+          uninstallToken = message.token;
+          port.postMessage({type: "INSTALLER_UNINSTALL_RESULT", token: uninstallToken, state: "accepted"});
+          break;
+        }
+        case "INSTALLER_UNINSTALL_COMMIT": {
+          if (!uninstallToken || message.token !== uninstallToken) break;
+          const token = uninstallToken;
+          uninstallToken = null;
+          chrome.management.uninstallSelf({showConfirmDialog: false}, () => {
+            const error = chrome.runtime.lastError;
+            try {
+              port.postMessage({type: "INSTALLER_UNINSTALL_RESULT", token, state: error ? "error" : "success", message: error?.message || ""});
+            } catch (_) { /* Self-removal can destroy this context before acknowledgment. */ }
+          });
+          break;
+        }
         case "READY":
           // 防止重複處理 READY
           if (nativeReady) break;
@@ -689,6 +838,25 @@ function connectNativeHost() {
 
           break;
 
+        case "HOTKEY_MODE_STATUS": {
+          // 模式變更可能是回覆，也可能是 Worker 自行完成啟動或中斷。
+          syncNativeHotkeyState(message);
+          notifyHotkeysEnabledStatus();
+          if (compatibilityPopupWindow !== null && nativeModeState !== "starting") {
+            const windowId = compatibilityPopupWindow;
+            compatibilityPopupWindow = null;
+            setTimeout(() => { void openGvcPopup(windowId); }, 450);
+          }
+          const request = pendingRequests.get(message.requestId);
+          if (request) {
+            clearTimeout(request.timer);
+            pendingRequests.delete(message.requestId);
+            request.resolve(message);
+          }
+          break;
+        }
+
+        case "PREFERENCES_RESULT":
         case "PONG":
         case "HOTKEYS_SUSPENDED":
         case "HOTKEYS_RESUMED":
@@ -840,8 +1008,40 @@ function handleHotkey(action) {
   controlVideo(action);
 }
 
+// Only the installer welcome page may request the initial toolbar popup.
+async function openGvcPopup(windowId) {
+  for (let i = 0; i < 8; i++) {
+    try {
+      const win = await chrome.windows.get(windowId);
+      if (win.focused && win.type === "normal") {
+        await chrome.action.openPopup({windowId});
+        return true;
+      }
+    } catch (_) {}
+    await new Promise(resolve => setTimeout(resolve, 350));
+  }
+  return false;
+}
+let compatibilityPopupWindow = null;
+
 // 接收 Popup 傳來的指令
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "GVC_INSTALL_WELCOME" && sender?.id === chrome.runtime.id &&
+      sender.url === chrome.runtime.getURL("welcome.html") && sender.tab?.id != null) {
+    const tab = sender.tab;
+    (async () => {
+      // A dedicated installer tab becomes a normal new tab before opening the toolbar popup.
+      await chrome.tabs.update(tab.id, {url: "chrome://newtab/"});
+      await new Promise(resolve => setTimeout(resolve, 600));
+      await openGvcPopup(tab.windowId);
+    })().catch(error => console.warn("GVC welcome:", error));
+    sendResponse({success: true});
+    return false;
+  }
+  if (!isPopupSender(sender) || !message || typeof message !== "object") {
+    sendResponse({ success: false, message: "不允許的訊息來源" });
+    return false;
+  }
   switch (message.type) {
     // 手動重新連線
     case "RECONNECT_NATIVE":
@@ -928,8 +1128,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         forward: settings.forward,
       };
 
-      chrome.storage.local
-        .set({ seekDuration })
+      writePreferences({ seekDuration })
         .then(() => {
           sendResponse({
             success: true,
@@ -945,6 +1144,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       return true;
     }
+
+    // 由 Popup 手動切換快捷鍵模式，與錄製／設定操作序列化。
+    case "SET_HOTKEY_MODE":
+      enqueueRecording(async () => {
+        await restoringHotkeys;
+        if (message.mode === "compatibility") {
+          const win = await chrome.windows.getLastFocused({windowTypes: ["normal"]});
+          compatibilityPopupWindow = win.id;
+        } else {
+          compatibilityPopupWindow = null;
+        }
+        try {
+          return await setHotkeyMode(message.mode);
+        } catch (error) {
+          compatibilityPopupWindow = null;
+          throw error;
+        }
+      })
+        .then((status) => {
+          sendResponse({ success: true, ...status });
+        })
+        .catch((error) => {
+          sendResponse({ success: false, message: error.message });
+        });
+      return true;
 
     // 取得快捷鍵開關狀態
     case "GET_HOTKEYS_ENABLED":
@@ -1059,4 +1283,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 // 啟動連線
+chrome.runtime.onStartup.addListener(connectNativeHost);
+chrome.runtime.onInstalled.addListener(connectNativeHost);
 connectNativeHost();
